@@ -44,11 +44,33 @@ class EvidenceStore:
         (run_dir / "manifest.json").write_text(json.dumps(manifest, indent=2, sort_keys=True), encoding="utf-8")
         return run_dir
 
+    def write_api_test(self, report: Any, argv: list[str] | None = None) -> Path:
+        run_dir = self.root / str(report.run_id)
+        run_dir.mkdir(parents=True, exist_ok=True)
+        (run_dir / "api-test-report.json").write_text(
+            json.dumps(report.to_dict(), indent=2, sort_keys=True), encoding="utf-8"
+        )
+        manifest = {
+            "schemaVersion": "pyfhircheck.evidence-manifest.v1",
+            "kind": "api-test",
+            "runId": report.run_id,
+            "argv": argv,
+            "python": sys.version.split()[0],
+            "platform": platform.platform(),
+            "validatorVersion": __version__,
+            "report": "api-test-report.json",
+        }
+        (run_dir / "manifest.json").write_text(
+            json.dumps(manifest, indent=2, sort_keys=True), encoding="utf-8"
+        )
+        return run_dir
+
     @staticmethod
     def load_report(path: str | Path) -> dict[str, Any]:
         candidate = Path(path)
         if candidate.is_dir():
-            candidate = candidate / "report.json"
+            resource_report = candidate / "report.json"
+            candidate = resource_report if resource_report.is_file() else candidate / "api-test-report.json"
         if not candidate.is_file():
             raise EvidenceError(f"Evidence report not found: {candidate}")
         try:

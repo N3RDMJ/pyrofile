@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
 
-from pyfhircheck.parity.runner import evaluate_case, generate_report, load_corpus, run_parity
+from pyfhircheck.parity.runner import evaluate_case, load_corpus, run_parity
+from pyfhircheck.parity.hl7_runner import run_hl7_test_cases
 
 CORPUS_DIR = Path(__file__).parent / "corpus" / "cases"
 
@@ -26,7 +28,7 @@ def test_all_cases_match_expected_status():
 
 def test_parity_report_100_percent():
     report = run_parity(CORPUS_DIR)
-    assert report["parityPct"] == 100.0
+    assert report["selectedCaseAgreementPct"] == 100.0
     assert report["falsePositives"] == 0
     assert report["falseNegatives"] == 0
 
@@ -39,6 +41,119 @@ def test_no_false_negatives():
 def test_no_false_positives():
     report = run_parity(CORPUS_DIR)
     assert report["falsePositiveDetails"] == []
+
+
+def test_hl7_manifest_wrong_display_warning_does_not_fail_case(tmp_path: Path) -> None:
+    validator_dir = tmp_path / "validator"
+    outcome_dir = validator_dir / "outcomes" / "java"
+    outcome_dir.mkdir(parents=True)
+    manifest = {
+        "test-cases": [
+            {
+                "name": "wrong-display-warning",
+                "file": "observation.json",
+                "version": "4.0",
+                "module": "profile",
+                "supporting": ["codesystem.json"],
+                "wrong-displays": "warning",
+                "java": "java/outcome.json",
+            }
+        ]
+    }
+    observation = {
+        "resourceType": "Observation",
+        "status": "final",
+        "code": {
+            "coding": [
+                {
+                    "system": "http://example.test/CodeSystem/example",
+                    "code": "answer",
+                    "display": "Wrong display",
+                }
+            ]
+        },
+    }
+    code_system = {
+        "resourceType": "CodeSystem",
+        "url": "http://example.test/CodeSystem/example",
+        "content": "complete",
+        "concept": [{"code": "answer", "display": "Correct display"}],
+    }
+    (validator_dir / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    (validator_dir / "observation.json").write_text(json.dumps(observation), encoding="utf-8")
+    (validator_dir / "codesystem.json").write_text(json.dumps(code_system), encoding="utf-8")
+    (outcome_dir / "outcome.json").write_text(
+        json.dumps({"resourceType": "OperationOutcome", "issue": []}),
+        encoding="utf-8",
+    )
+
+    report = run_hl7_test_cases(tmp_path, tmp_path / "package-cache")
+
+    assert report["failed"] == 0
+    assert report["passed"] == 1
+
+
+def test_hl7_manifest_fetches_declared_canonical_profiles(tmp_path: Path, monkeypatch) -> None:
+    validator_dir = tmp_path / "validator"
+    outcome_dir = validator_dir / "outcomes" / "java"
+    outcome_dir.mkdir(parents=True)
+    profile_url = "http://profiles.example.test/StructureDefinition/required-patient"
+    manifest = {
+        "test-cases": [
+            {
+                "name": "canonical-profile",
+                "file": "patient.json",
+                "version": "4.0",
+                "module": "profile",
+                "fetch-canonicals": True,
+                "java": "java/outcome.json",
+            }
+        ]
+    }
+    patient = {
+        "resourceType": "Patient",
+        "meta": {"profile": [profile_url]},
+        "name": [{"text": "No identifier"}],
+    }
+    profile = {
+        "resourceType": "StructureDefinition",
+        "url": profile_url,
+        "type": "Patient",
+        "kind": "resource",
+        "derivation": "constraint",
+        "differential": {
+            "element": [
+                {"id": "Patient", "path": "Patient"},
+                {
+                    "id": "Patient.identifier",
+                    "path": "Patient.identifier",
+                    "min": 1,
+                    "max": "*",
+                    "type": [{"code": "Identifier"}],
+                },
+            ]
+        },
+    }
+    (validator_dir / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    (validator_dir / "patient.json").write_text(json.dumps(patient), encoding="utf-8")
+    (outcome_dir / "outcome.json").write_text(
+        json.dumps(
+            {
+                "resourceType": "OperationOutcome",
+                "issue": [{"severity": "error", "code": "required"}],
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        "pyfhircheck.profiles.package._read_url",
+        lambda source, timeout, attempts=3: json.dumps(profile).encode(),
+    )
+
+    report = run_hl7_test_cases(tmp_path, tmp_path / "package-cache")
+
+    assert report["failed"] == 0
+    assert report["passed"] == 1
 
 
 @pytest.mark.parametrize(

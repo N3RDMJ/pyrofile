@@ -9,12 +9,14 @@ from pyfhircheck.config import ValidatorConfig
 from pyfhircheck.conformance import run_conformance_cases
 from pyfhircheck.core.engine import Validator
 from pyfhircheck.core.util import file_sha256, iter_json_files
-from pyfhircheck.evidence.drift import compare_reports
+from pyfhircheck.evidence.drift import compare_api_test_reports, compare_reports
 from pyfhircheck.evidence.store import EvidenceStore
 from pyfhircheck.exceptions import PyFhircheckError
+from pyfhircheck.hl7_backend import Hl7BackendManager, default_tool_cache
 from pyfhircheck.models import Status, ValidationReport
 from pyfhircheck.observability import bind_context, configure_logging, get_logger, log_operation, set_correlation_id
 from pyfhircheck.profiles.package import PackageResolver
+from pyfhircheck.parity.hl7_runner import previously_passing_regressions, run_hl7_test_cases, write_coverage_matrix
 from pyfhircheck.reporting.output import agent_report, ci_summary, console_summary, json_report, operation_outcome
 from pyfhircheck.rules.catalog import explain_rule, rule_catalog
 
@@ -34,6 +36,32 @@ def main(argv: list[str] | None = None) -> int:
             return _compare(args)
         if args.command == "export-evidence":
             return _export(args)
+        if args.command == "backend":
+            manager = Hl7BackendManager(
+                Path(args.cache_dir) if args.cache_dir else default_tool_cache(),
+                args.java,
+            )
+            if args.backend_command == "install":
+                result = manager.install()
+            elif args.backend_command == "status":
+                result = manager.status()
+            elif args.backend_command == "doctor":
+                result = manager.doctor()
+            else:
+                parser.print_help()
+                return 2
+            print(json.dumps(result, indent=2, sort_keys=True))
+            return 0 if args.backend_command != "doctor" or result["healthy"] else 2
+        if args.command == "parity-matrix":
+            result = run_hl7_test_cases(Path(args.path), Path(args.package_cache) if args.package_cache else None)
+            Path(args.report_output).write_text(json.dumps(result, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+            write_coverage_matrix(result, args.json_output, args.markdown_output)
+            regressions: list[str] = []
+            if args.baseline:
+                baseline = json.loads(Path(args.baseline).read_text(encoding="utf-8"))
+                regressions = previously_passing_regressions(baseline, result)
+            print(json.dumps({"report": args.report_output, "jsonMatrix": args.json_output, "markdownMatrix": args.markdown_output, "regressions": regressions}, indent=2, sort_keys=True))
+            return 1 if regressions else 0
         if args.command == "rules":
             print(json.dumps(rule_catalog(), indent=2, sort_keys=True))
             return 0
@@ -71,6 +99,8 @@ def main(argv: list[str] | None = None) -> int:
             for error in config_errors:
                 print(error)
             return 2
+        if getattr(args, "backend", None):
+            config.backend = args.backend
         validator = Validator(config)
         with log_operation("validate", command=args.command):
             if args.command in {"file", "bundle", "folder"}:
@@ -81,9 +111,9 @@ def main(argv: list[str] | None = None) -> int:
                     report = validator.validate_files(changed_files, f"{path} changed since {args.changed_from}", reference_file_paths=iter_json_files(path))
                 else:
                     report = validator.validate_path(path)
-            elif args.command == "server":
+            elif args.command == "scan":
                 bind_context(input_source=args.url)
-                report = validator.validate_server(args.url)
+                report = validator.scan_server(args.url)
             else:
                 parser.print_help()
                 return 2
@@ -132,9 +162,9 @@ def _parser() -> argparse.ArgumentParser:
         cmd = sub.add_parser(name, help=help_text)
         cmd.add_argument("path")
         _common(cmd)
-    server = sub.add_parser("server", help="validate resources fetched from a FHIR server")
-    server.add_argument("url")
-    _common(server)
+    scan = sub.add_parser("scan", help="scan configured searches on a FHIR server")
+    scan.add_argument("url")
+    _common(scan)
     cfg = sub.add_parser("validate-config", help="validate pyfhircheck config")
     cfg.add_argument("-c", "--config")
     pkg = sub.add_parser("package-fetch", help="resolve configured FHIR packages into the local cache")
@@ -142,6 +172,23 @@ def _parser() -> argparse.ArgumentParser:
     conf = sub.add_parser("conformance", help="run a directory of expected PASS/WARN/FAIL validation cases")
     conf.add_argument("path")
     conf.add_argument("-c", "--config")
+    parity = sub.add_parser("parity-matrix", help="run HL7 cases and write coverage matrices")
+    parity.add_argument("path", help="checkout of FHIR/fhir-test-cases")
+    parity.add_argument("--package-cache")
+    parity.add_argument("--baseline", help="previous full parity report used as a regression baseline")
+    parity.add_argument("--report-output", default="parity-report.json")
+    parity.add_argument("--json-output", default="parity-matrix.json")
+    parity.add_argument("--markdown-output", default="parity-matrix.md")
+    backend = sub.add_parser("backend", help="manage the optional pinned HL7 Validator backend")
+    backend_sub = backend.add_subparsers(dest="backend_command")
+    for backend_command, backend_help in (
+        ("install", "download and verify the pinned HL7 Validator"),
+        ("status", "show installation and checksum status"),
+        ("doctor", "check the JAR checksum and Java runtime"),
+    ):
+        backend_parser = backend_sub.add_parser(backend_command, help=backend_help)
+        backend_parser.add_argument("--cache-dir", help="override the pyfhircheck tool cache")
+        backend_parser.add_argument("--java", default="java", help="Java executable (default: java)")
     compare = sub.add_parser("compare", help="compare two validation evidence runs")
     compare.add_argument("before")
     compare.add_argument("after")
@@ -159,6 +206,7 @@ def _parser() -> argparse.ArgumentParser:
 
 def _common(cmd: argparse.ArgumentParser) -> None:
     cmd.add_argument("-c", "--config")
+    cmd.add_argument("--backend", choices=["native", "hl7"], help="validation backend (default: config or native)")
     cmd.add_argument("--log-level", choices=["DEBUG", "INFO", "WARNING", "ERROR"], help="structured log level (default: WARNING or PYFHIRCHECK_LOG_LEVEL)")
     cmd.add_argument("--json-output")
     cmd.add_argument("--operation-outcome-output")
@@ -189,9 +237,11 @@ def _exit_for(report: ValidationReport, config: ValidatorConfig) -> int:
 def _compare(args: argparse.Namespace) -> int:
     before = EvidenceStore.load_report(args.before)
     after = EvidenceStore.load_report(args.after)
-    result = compare_reports(before, after)
+    api_test_reports = "scenarios" in before or "scenarios" in after
+    result = compare_api_test_reports(before, after) if api_test_reports else compare_reports(before, after)
     print(json.dumps(result, indent=2, sort_keys=True))
-    return 1 if args.fail_on_new_errors and result["summary"]["newErrors"] else 0
+    regression_count = result["summary"].get("newErrors", result["summary"].get("regressions", 0))
+    return 1 if args.fail_on_new_errors and regression_count else 0
 
 
 def _export(args: argparse.Namespace) -> int:

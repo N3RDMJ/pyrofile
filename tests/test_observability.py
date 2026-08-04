@@ -3,8 +3,6 @@ from __future__ import annotations
 import json
 import logging
 
-import pytest
-
 from pyfhircheck.observability import bind_context, configure_logging, log_operation, set_correlation_id
 from pyfhircheck.observability.logging import JsonLogFormatter
 

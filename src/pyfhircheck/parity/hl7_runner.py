@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -12,7 +13,10 @@ from pyfhircheck.models import Severity
 def load_hl7_manifest(test_cases_dir: Path) -> list[dict[str, Any]]:
     manifest_path = test_cases_dir / "validator" / "manifest.json"
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    return manifest["test-cases"]
+    test_cases = manifest.get("test-cases") if isinstance(manifest, dict) else None
+    if not isinstance(test_cases, list) or not all(isinstance(case, dict) for case in test_cases):
+        raise ValueError(f"Invalid HL7 validator manifest: {manifest_path}")
+    return test_cases
 
 
 SKIP_MODULES = frozenset({
@@ -23,8 +27,18 @@ SKIP_MODULES = frozenset({
 })
 
 
-def _build_validator_for_case(case: dict[str, Any], validator_dir: Path, package_cache: Path, *, allow_example_urls: bool = True, core_vs_path: str | None = None) -> Validator:
+def _build_validator_for_case(
+    case: dict[str, Any],
+    validator_dir: Path,
+    package_cache: Path,
+    *,
+    allow_example_urls: bool = True,
+    core_vs_path: str | None = None,
+    remote_profiles: list[str] | None = None,
+) -> Validator:
     config_data: dict[str, Any] = {"packageCacheDir": str(package_cache), "allow_example_urls": allow_example_urls}
+    if case.get("wrong-displays") == "warning":
+        config_data["severityPolicy"] = {"terminology.display": "warning"}
     local_paths: list[str] = []
 
     if core_vs_path:
@@ -64,6 +78,8 @@ def _build_validator_for_case(case: dict[str, Any], validator_dir: Path, package
 
     if local_paths:
         config_data["localPackagePaths"] = list(set(local_paths))
+    if remote_profiles:
+        config_data["remotePackageSources"] = remote_profiles
 
     config = ValidatorConfig.load_dict(config_data)
     return Validator(config)
@@ -78,14 +94,13 @@ def run_hl7_test_cases(
     cache = package_cache or Path(".pyfhircheck/packages")
     cache.mkdir(parents=True, exist_ok=True)
 
-    r4_cases = [c for c in cases if c.get("version") in ("4.0", "4.0.1")]
-
     passed = 0
     failed = 0
     skipped = 0
     fp_list: list[dict[str, str]] = []
     fn_list: list[dict[str, str]] = []
     error_list: list[dict[str, str]] = []
+    case_results: list[dict[str, Any]] = []
 
     core_vs_path = cache / "hl7.fhir.r4.core-4.0.1.tgz"
     default_config: dict[str, Any] = {"packageCacheDir": str(cache)}
@@ -93,42 +108,54 @@ def run_hl7_test_cases(
         default_config["localPackagePaths"] = [str(core_vs_path)]
     default_validator = Validator(ValidatorConfig.load_dict(default_config))
 
-    for case in r4_cases:
+    for case in cases:
         module = case.get("module", "unknown")
+        if case.get("version") not in ("4.0", "4.0.1"):
+            skipped += 1
+            case_results.append(_case_result(case, "skipped", reason="unsupported-fhir-version"))
+            continue
         if module in SKIP_MODULES:
             skipped += 1
+            case_results.append(_case_result(case, "skipped", reason=f"unsupported-module:{module}"))
             continue
 
         f = case.get("file", "")
         if not f.endswith(".json"):
             skipped += 1
+            case_results.append(_case_result(case, "skipped", reason="unsupported-format"))
             continue
 
         java_key = case.get("java", "")
         if not isinstance(java_key, str) or not java_key:
             skipped += 1
+            case_results.append(_case_result(case, "skipped", reason="missing-oracle-outcome"))
             continue
 
         resource_path = validator_dir / f
         outcome_path = validator_dir / "outcomes" / java_key
         if not resource_path.exists() or not outcome_path.exists():
             skipped += 1
+            reason = "missing-resource-file" if not resource_path.exists() else "missing-oracle-file"
+            case_results.append(_case_result(case, "skipped", reason=reason))
             continue
 
         try:
             resource = json.loads(resource_path.read_text(encoding="utf-8"))
         except Exception:
             skipped += 1
+            case_results.append(_case_result(case, "skipped", reason="invalid-resource-json"))
             continue
 
         if not isinstance(resource, dict) or "resourceType" not in resource:
             skipped += 1
+            case_results.append(_case_result(case, "skipped", reason="not-a-fhir-resource"))
             continue
 
         try:
             outcome = json.loads(outcome_path.read_text(encoding="utf-8"))
         except Exception:
             skipped += 1
+            case_results.append(_case_result(case, "skipped", reason="invalid-oracle-json"))
             continue
 
         hapi_issues = outcome.get("issue", [])
@@ -138,11 +165,23 @@ def run_hl7_test_cases(
         validate_contains = case.get("validateContains")
 
         allow_example_urls = case.get("examples", True) is not False
-        needs_custom = any(k in case for k in ("profiles", "supporting", "packages")) or not allow_example_urls
+        remote_profiles = _declared_profiles(resource) if case.get("fetch-canonicals") is True else []
+        needs_custom = (
+            any(k in case for k in ("profiles", "supporting", "packages"))
+            or not allow_example_urls
+            or bool(remote_profiles)
+        )
 
         try:
             if needs_custom:
-                validator = _build_validator_for_case(case, validator_dir, cache, allow_example_urls=allow_example_urls, core_vs_path=str(core_vs_path) if core_vs_path.exists() else None)
+                validator = _build_validator_for_case(
+                    case,
+                    validator_dir,
+                    cache,
+                    allow_example_urls=allow_example_urls,
+                    core_vs_path=str(core_vs_path) if core_vs_path.exists() else None,
+                    remote_profiles=remote_profiles,
+                )
             else:
                 validator = default_validator
 
@@ -160,6 +199,17 @@ def run_hl7_test_cases(
             else:
                 failed += 1
                 fn_list.append({"name": case["name"], "module": module, "expected": hapi_status, "got": "ERROR", "issues": str(exc)[:100]})
+            case_results.append(
+                _case_result(
+                    case,
+                    "evaluated",
+                    matched=hapi_status == "FAIL",
+                    native_status="ERROR",
+                    oracle_status=hapi_status,
+                    reason="native-execution-error",
+                    oracle_issues=_normalized_oracle_issues(hapi_issues),
+                )
+            )
             continue
 
         if pyf_status == hapi_status:
@@ -175,9 +225,20 @@ def run_hl7_test_cases(
                 hapi_errs = [i for i in hapi_issues if i.get("severity") in ("error", "fatal")]
                 entry["issues"] = "; ".join(i.get("details", {}).get("text", "")[:80] for i in hapi_errs[:2])
                 fn_list.append(entry)
+        case_results.append(
+            _case_result(
+                case,
+                "evaluated",
+                matched=pyf_status == hapi_status,
+                native_status=pyf_status,
+                oracle_status=hapi_status,
+                native_issues=_normalized_native_issues(report.issues),
+                oracle_issues=_normalized_oracle_issues(hapi_issues),
+            )
+        )
 
     total = passed + failed
-    parity = round(passed / total * 100, 1) if total else 0.0
+    agreement = round(passed / total * 100, 1) if total else 0.0
 
     return {
         "total": total,
@@ -185,11 +246,34 @@ def run_hl7_test_cases(
         "failed": failed,
         "skipped": skipped,
         "errors": len(error_list),
-        "parityPct": parity,
+        "manifestCases": len(cases),
+        "selectedCaseAgreementPct": agreement,
         "falsePositives": fp_list,
         "falseNegatives": fn_list,
         "errorDetails": error_list,
+        "coverageMatrix": _coverage_matrix(case_results),
+        "cases": case_results,
     }
+
+
+def _declared_profiles(resource: dict[str, Any]) -> list[str]:
+    profiles: list[str] = []
+    candidates = [resource]
+    if resource.get("resourceType") == "Bundle":
+        candidates.extend(
+            entry["resource"]
+            for entry in resource.get("entry", [])
+            if isinstance(entry, dict) and isinstance(entry.get("resource"), dict)
+        )
+    for candidate in candidates:
+        meta = candidate.get("meta")
+        declared = meta.get("profile", []) if isinstance(meta, dict) else []
+        profiles.extend(
+            profile
+            for profile in declared
+            if isinstance(profile, str) and profile.startswith(("http://", "https://"))
+        )
+    return list(dict.fromkeys(profiles))
 
 
 def format_hl7_report(report: dict[str, Any]) -> str:
@@ -202,7 +286,8 @@ def format_hl7_report(report: dict[str, Any]) -> str:
         f"Mismatches:      {report['failed']}",
         f"Skipped:         {report['skipped']}",
         f"Errors:          {report['errors']}",
-        f"Parity:          {report['parityPct']}%",
+        f"Manifest cases:  {report['manifestCases']}",
+        f"Selected-case pass/fail agreement: {report['selectedCaseAgreementPct']}%",
     ]
     if report["falsePositives"]:
         lines.append("")
@@ -221,3 +306,189 @@ def format_hl7_report(report: dict[str, Any]) -> str:
             lines.append(f"  ERR {err['name']}: {err['error'][:100]}")
     lines.append("=" * 60)
     return "\n".join(lines)
+
+
+def write_coverage_matrix(
+    report: Mapping[str, Any],
+    json_path: str | Path,
+    markdown_path: str | Path,
+) -> None:
+    matrix = report.get("coverageMatrix", {})
+    Path(json_path).write_text(json.dumps(matrix, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    rows = matrix.get("rows", []) if isinstance(matrix, Mapping) else []
+    lines = [
+        "# HL7 validator coverage matrix",
+        "",
+        "Agreement is reported only for evaluated selected cases; skipped manifest cases remain visible with a reason.",
+        "",
+        "| Case | Module | Format | Feature | Backend | Evaluation | Status | Match | Reason |",
+        "|---|---|---|---|---|---|---|---:|---|",
+    ]
+    for row in rows:
+        if not isinstance(row, Mapping):
+            continue
+        lines.append(
+            "| {case} | {module} | {format} | {feature} | {backend} | {evaluation} | {status} | {matched} | {reason} |".format(
+                case=_markdown(row.get("caseId")),
+                module=_markdown(row.get("module")),
+                format=_markdown(row.get("format")),
+                feature=_markdown(row.get("feature")),
+                backend=_markdown(row.get("backend")),
+                evaluation=_markdown(row.get("evaluation")),
+                status=_markdown(row.get("status")),
+                matched=_markdown(row.get("matched")),
+                reason=_markdown(row.get("reason")),
+            )
+        )
+    Path(markdown_path).write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def previously_passing_regressions(
+    before: Mapping[str, Any],
+    after: Mapping[str, Any],
+) -> list[str]:
+    before_cases = {
+        str(item.get("caseId")): item
+        for item in before.get("cases", [])
+        if isinstance(item, Mapping) and item.get("evaluation") == "evaluated" and item.get("matched") is True
+    }
+    after_cases = {
+        str(item.get("caseId")): item
+        for item in after.get("cases", [])
+        if isinstance(item, Mapping)
+    }
+    return sorted(
+        case_id
+        for case_id in before_cases
+        if case_id not in after_cases
+        or after_cases[case_id].get("evaluation") != "evaluated"
+        or after_cases[case_id].get("matched") is not True
+    )
+
+
+def _case_result(
+    case: Mapping[str, Any],
+    evaluation: str,
+    *,
+    matched: bool | None = None,
+    native_status: str | None = None,
+    oracle_status: str | None = None,
+    reason: str | None = None,
+    native_issues: list[dict[str, Any]] | None = None,
+    oracle_issues: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    filename = str(case.get("file", ""))
+    native_normalized = native_issues or []
+    oracle_normalized = oracle_issues or []
+    comparison = {
+        "passFail": matched,
+        "severity": _issue_field_agreement(native_normalized, oracle_normalized, "severity"),
+        "category": _issue_field_agreement(native_normalized, oracle_normalized, "category"),
+        "location": _issue_field_agreement(native_normalized, oracle_normalized, "location"),
+    }
+    return {
+        "caseId": str(case.get("name", filename or "unnamed")),
+        "module": str(case.get("module", "unknown")),
+        "format": Path(filename).suffix.lstrip(".").lower() or "unknown",
+        "feature": _feature(case),
+        "evaluation": evaluation,
+        "reason": reason,
+        "matched": matched,
+        "nativeStatus": native_status,
+        "oracleStatus": oracle_status,
+        "comparison": comparison,
+        "nativeIssues": native_normalized,
+        "oracleIssues": oracle_normalized,
+    }
+
+
+def _feature(case: Mapping[str, Any]) -> str:
+    if case.get("profiles"):
+        return "profiles"
+    if case.get("packages"):
+        return "packages"
+    if case.get("validateContains"):
+        return "contained-resources"
+    return str(case.get("module", "structure"))
+
+
+def _normalized_native_issues(issues: list[Any]) -> list[dict[str, Any]]:
+    return sorted(
+        (
+            {
+                "severity": issue.severity.value,
+                "category": issue.code.split(".", 1)[0],
+                "code": issue.code,
+                "location": issue.path,
+            }
+            for issue in issues
+        ),
+        key=lambda item: (str(item["severity"]), str(item["category"]), str(item["location"])),
+    )
+
+
+def _normalized_oracle_issues(issues: Any) -> list[dict[str, Any]]:
+    if not isinstance(issues, list):
+        return []
+    normalized: list[dict[str, Any]] = []
+    for issue in issues:
+        if not isinstance(issue, Mapping):
+            continue
+        locations = issue.get("expression") or issue.get("location") or []
+        location = locations[0] if isinstance(locations, list) and locations else None
+        code = str(issue.get("code", "unknown"))
+        normalized.append(
+            {
+                "severity": "error" if issue.get("severity") == "fatal" else str(issue.get("severity", "unknown")),
+                "category": code.split(".", 1)[0],
+                "code": code,
+                "location": location,
+            }
+        )
+    return sorted(normalized, key=lambda item: (str(item["severity"]), str(item["category"]), str(item["location"])))
+
+
+def _coverage_matrix(case_results: list[dict[str, Any]]) -> dict[str, Any]:
+    rows: list[dict[str, Any]] = []
+    for case in case_results:
+        for backend, status in (("native", case.get("nativeStatus")), ("hl7", case.get("oracleStatus"))):
+            rows.append(
+                {
+                    "caseId": case["caseId"],
+                    "module": case["module"],
+                    "format": case["format"],
+                    "feature": case["feature"],
+                    "backend": backend,
+                    "evaluation": case["evaluation"],
+                    "status": status,
+                    "matched": case["matched"],
+                    "reason": case["reason"],
+                }
+            )
+    dimensions: dict[str, dict[str, dict[str, int]]] = {}
+    for dimension in ("module", "format", "feature", "backend"):
+        summary: dict[str, dict[str, int]] = {}
+        for row in rows:
+            value = str(row[dimension])
+            counts = summary.setdefault(value, {"evaluated": 0, "skipped": 0, "matched": 0, "mismatched": 0})
+            counts[str(row["evaluation"])] += 1
+            if row["evaluation"] == "evaluated":
+                counts["matched" if row["matched"] else "mismatched"] += 1
+        dimensions[dimension] = dict(sorted(summary.items()))
+    return {"schemaVersion": "1", "dimensions": dimensions, "rows": rows}
+
+
+def _issue_field_agreement(
+    native: list[dict[str, Any]], oracle: list[dict[str, Any]], field: str
+) -> bool | None:
+    if not native and not oracle:
+        return True
+    if not native or not oracle:
+        return False
+    return sorted(str(issue.get(field) or "") for issue in native) == sorted(
+        str(issue.get(field) or "") for issue in oracle
+    )
+
+
+def _markdown(value: Any) -> str:
+    return "" if value is None else str(value).replace("|", "\\|").replace("\n", " ")

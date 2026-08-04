@@ -7,7 +7,7 @@
 
 Validate FHIR JSON resources, Bundles, folders, or live server search results. pyfhircheck goes beyond JSON schema checks: it enforces structure, profiles, terminology, references, Bundle rules, and FHIRPath invariants, then writes reproducible evidence you can compare across runs.
 
-Currently at **91.1% parity** (123/135 matches) with the [HAPI FHIR](https://hapifhir.io/) reference validator on the official [HL7 fhir-test-cases](https://github.com/FHIR/fhir-test-cases) suite. Validation evidence output inspired by [MedVertical Records](https://github.com/medvertical).
+The current official [HL7 fhir-test-cases](https://github.com/FHIR/fhir-test-cases) matrix run evaluates 165 supported R4 JSON cases: 152 have the same pass/fail result as the reference validator (92.1%), including **61/61 profile-module cases**. These are selected-case agreement metrics, not a claim of complete validator parity. Validation evidence output inspired by [MedVertical Records](https://github.com/medvertical).
 
 ## Why pyfhircheck
 
@@ -60,7 +60,21 @@ Currently at **91.1% parity** (123/135 matches) with the [HAPI FHIR](https://hap
 
 ## Installation
 
-**Requirements:** Python 3.11+ and [uv](https://docs.astral.sh/uv/)
+**Requirements:** Python 3.11+
+
+Install a published release from PyPI:
+
+```bash
+pip install pyfhircheck
+```
+
+Until the first PyPI release is published, install the current version directly from GitHub:
+
+```bash
+pip install "pyfhircheck @ git+https://github.com/N3RDMJ/pyfhircheck.git"
+```
+
+For development, clone the repository and use [uv](https://docs.astral.sh/uv/):
 
 ```bash
 git clone https://github.com/N3RDMJ/pyfhircheck.git
@@ -110,7 +124,8 @@ pyfhircheck folder path/to/resources -c pyfhircheck.json \
 | `file <path>` | Validate one FHIR JSON resource |
 | `bundle <path>` | Validate one Bundle resource |
 | `folder <path>` | Validate all `*.json` files in a directory |
-| `server <url>` | Validate resources fetched from a FHIR server |
+| `scan <url>` | Validate resources returned by configured searches (not a server conformance claim) |
+| `backend install\|status\|doctor` | Manage the optional pinned HL7 Validator backend |
 | `validate-config` | Check a config file without validating resources |
 | `package-fetch` | Resolve configured FHIR packages into the local cache |
 | `conformance <path>` | Run expected PASS/WARN/FAIL fixture cases |
@@ -119,7 +134,7 @@ pyfhircheck folder path/to/resources -c pyfhircheck.json \
 | `rules` | Print the machine-readable validation rule catalog |
 | `explain <code>` | Explain a validation rule code |
 
-**Common options** (on `file`, `bundle`, `folder`, `server`)
+**Common options** (on `file`, `bundle`, `folder`, `scan`)
 
 ```bash
 -c, --config PATH                  Validator config JSON
@@ -131,6 +146,7 @@ pyfhircheck folder path/to/resources -c pyfhircheck.json \
 --fail-fast                        Show only the first issue
 --changed-from RUN                 Validate only files changed since a prior evidence run
 --log-level LEVEL                  Structured logs to stderr (DEBUG|INFO|WARNING|ERROR)
+--backend native|hl7              Explicit validation backend (no fallback)
 ```
 
 **Examples**
@@ -138,7 +154,7 @@ pyfhircheck folder path/to/resources -c pyfhircheck.json \
 ```bash
 pyfhircheck file examples/invalid-patient.json --json-output report.json
 pyfhircheck bundle examples/bundle.json -c examples/pyfhircheck.json
-pyfhircheck server https://hapi.fhir.org/baseR4 -c examples/pyfhircheck.json
+pyfhircheck scan https://hapi.fhir.org/baseR4 -c examples/pyfhircheck.json
 pyfhircheck package-fetch -c examples/pyfhircheck.json
 pyfhircheck conformance examples/conformance
 pyfhircheck compare evidence/run-a evidence/run-b --fail-on-new-errors
@@ -146,6 +162,53 @@ pyfhircheck explain datatype.invalid --json
 ```
 
 ## Python library
+
+Validate resources returned by a live FHIR R4 API with bounded pagination, retry handling, and explicit scan-completeness metadata:
+
+```python
+import os
+
+from pyfhircheck import ApiScanOptions, scan_api
+
+report = scan_api(
+    "https://example.org/fhir",
+    options=ApiScanOptions(
+        resource_types=("Patient", "Observation"),
+        search_params={"Patient": {"active": True}},
+        auth=lambda: {"Authorization": f"Bearer {os.environ['FHIR_TOKEN']}"},
+        timeout_seconds=20,
+        max_pages=25,
+        max_resources=2_000,
+    ),
+)
+
+if not report.api_scan or not report.api_scan.complete:
+    print(f"Incomplete scan: {report.api_scan.stop_reason if report.api_scan else 'unknown'}")
+
+for issue in report.errors:
+    print(issue.code, issue.path, issue.message)
+```
+
+When `resource_types` is omitted, pyfhircheck discovers the server's advertised resource types from `/metadata`. It accepts FHIR R4 servers, follows same-origin `Bundle.link[relation=next]` URLs, retries transient HTTP failures, and records redacted request diagnostics in `report.api_scan`. `complete` means only that configured searches were fully covered; it never asserts server conformance.
+
+Run explicit API scenarios with typed builders or a versioned JSON pack:
+
+```python
+from pyfhircheck import ApiTestOptions, load_builtin_api_test_plan, run_api_tests
+
+api_report = run_api_tests(
+    "https://example.org/fhir",
+    load_builtin_api_test_plan("base-r4"),
+    options=ApiTestOptions(
+        inputs={"resourceType": "Patient", "resourceId": "p1", "versionId": "1"}
+    ),
+)
+print(api_report.status, api_report.passed, api_report.failed, api_report.skipped)
+```
+
+Built-in packs are `base-r4` and read-only `isik3-basismodul`. Missing identifiers produce `SKIP`, never `PASS`. Requests are read-only unless the scenario declares `mutating=True` and runtime execution also sets `allow_mutation=True`.
+
+Validate an in-memory resource with the lower-level validator:
 
 ```python
 from pyfhircheck import Validator, ValidationReport
@@ -166,7 +229,7 @@ print(len(report.errors))           # error count
 print(report.to_dict()["runId"])    # correlation / evidence id
 ```
 
-Public exports also include typed exceptions (`ConfigError`, `PackageError`, `EvidenceError`, …) and `ValidationIssue`.
+Public exports also include `ApiScanSummary`, `ApiScanStopReason`, `RequestDiagnostic`, typed exceptions (`ConfigError`, `PackageError`, `EvidenceError`, …), and `ValidationIssue`.
 
 ## Configuration
 
@@ -175,16 +238,19 @@ See [examples/pyfhircheck.json](examples/pyfhircheck.json) for a working config.
 | Field | Purpose |
 |-------|---------|
 | `fhirVersion` | FHIR version (`4.0.1` / `R4`) |
+| `backend` | `native` (default) or explicit `hl7` |
 | `packages` | NPM package id + version to resolve before validation |
 | `packageCacheDir` | Local cache for resolved `.tgz` packages |
 | `localPackagePaths` | Local StructureDefinition JSON, folders, or `.tgz` files |
 | `remotePackageSources` | Remote `.tgz` package URLs |
 | `profiles` | Enforced profile URLs per resource type |
 | `terminology.mode` | `off`, `local`, or `strict` |
+| `terminology.endpoint` | Explicit remote FHIR terminology base URL |
+| `terminology.bearerTokenEnv` | Environment variable containing a bearer token |
 | `ciFailureThreshold` | Fail CI on `error` (default) or `warning` |
 | `customRules` | Project-specific rule settings |
 | `evidenceOutputDir` | Where validation evidence is persisted |
-| `serverValidationTargets` | Resource types fetched by `server` |
+| `scanResourceTypes` | Resource types covered by `scan` |
 
 Load config from a dict in code:
 
@@ -291,17 +357,21 @@ uv run python -m build
 
 GitHub Actions CI runs lint, type check, tests, and build on every push and PR. See [`.github/workflows/ci.yml`](.github/workflows/ci.yml).
 
+To publish a release, configure PyPI trusted publishing for the `pypi` GitHub environment, update `pyfhircheck.__version__`, and publish a GitHub release tagged with either the version (for example `0.2.0`) or a `v` prefix (`v0.2.0`). The [publish workflow](.github/workflows/publish.yml) verifies the tag, runs the test suite, builds the distributions, and publishes them without a long-lived API token.
+
 ## HL7 parity
 
 pyfhircheck is tested against the official [HL7 fhir-test-cases](https://github.com/FHIR/fhir-test-cases) conformance suite. Each test case includes a FHIR resource and the expected HAPI validator outcome.
 
 | Metric | Value |
 |--------|-------|
-| Total R4 JSON cases evaluated | 135 |
-| Matches (same pass/fail as HAPI) | 123 |
-| False positives (we flag errors, HAPI passes) | 1 |
-| False negatives (HAPI flags errors, we pass) | 11 |
-| Parity | **91.1%** |
+| Manifest cases recorded | 972 |
+| Supported R4 JSON cases evaluated | 165 |
+| Matches (same pass/fail as the reference validator) | 152 |
+| Mismatches | 13 |
+| Explicitly skipped with a reason | 807 |
+| Profile-module matches | **61/61** |
+| Selected-case pass/fail agreement | **92.1%** |
 
 Run the parity suite yourself:
 
@@ -313,12 +383,24 @@ report = run_hl7_test_cases(Path("/tmp/fhir-test-cases"), Path(".pyfhircheck/pac
 print(format_hl7_report(report))
 ```
 
-Remaining gaps are primarily in display name validation (requires external LOINC/CVX terminology data), versioned Bundle reference resolution, XHTML narrative validation, and advanced slicing on extensions.
+The percentage is selected-case pass/fail agreement, not feature coverage or full validator parity. Coverage matrices keep every manifest case visible as evaluated or skipped with a reason and also compare normalized severity, category, and location.
+
+### Optional HL7 backend
+
+The native R4 backend remains the default. Install the pinned, checksum-verified 6.10.0 Java artifact explicitly before selecting it:
+
+```bash
+pyfhircheck backend install
+pyfhircheck backend doctor
+pyfhircheck file patient.json --backend hl7
+```
+
+Validation never downloads the JAR and never falls back between backends.
 
 ## Current limitations
 
 > [!WARNING]
-> pyfhircheck covers structure, profiles, terminology, extensions, references, invariants, and Bundle validation but does not yet handle: full HL7-compatible snapshot generation for every differential edge case, complete slicing/reslicing semantics, HAPI-identical FHIRPath behavior for all expressions, authenticated private package registries, exhaustive ValueSet expansion against remote terminology servers, or XML/narrative validation.
+> Native validation remains R4 JSON only. Differential snapshot, slicing/reslicing, FHIRPath, narrative, and terminology semantics continue to be measured against the pinned HL7 backend; XML resource input and R4B/R5 native engines are out of scope.
 
 ## Roadmap
 

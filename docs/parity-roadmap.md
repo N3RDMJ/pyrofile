@@ -40,25 +40,18 @@ pyfhircheck does not yet have HAPI FHIR Validator parity. This roadmap defines t
 
 ## Current Status
 
-**91.1% parity** (123/135 matches) against the HL7 fhir-test-cases suite (R4 JSON cases).
+The current matrix records all 972 manifest cases, evaluates 165 supported R4 JSON cases, and reports **92.1% selected-case pass/fail agreement** (152/165 matches). The profile module is **61/61** for evaluated supported cases.
 
 | Gate | Status |
 |------|--------|
-| Official package coverage | Done — `.tgz` loading, remote packages, lazy resource definitions, FHIRPath system type mapping, contentReference handling |
-| Profile and IG support | Done — snapshot merge, cardinality, fixed/pattern values, bindings, invariants, slicing (value/pattern/exists/type discriminators), extension definitions, choice[x] binding resolution |
-| FHIRPath parity | Partial — `fhirpathpy` backend with LRU caching, hardcoded fallbacks for unsupported expressions (per-1, Period comparison) |
-| Terminology parity | Done — package CodeSystem/ValueSet loading, include/exclude/filter expansion, display name validation, unresolved system tracking |
-| Reference and Bundle parity | Done — contained, Bundle-local, absolute, conditional, URN references, versioned duplicate detection, searchset validation, document/transaction/batch/history rules |
-| HL7 conformance suite | Done — reproducible harness in `pyfhircheck.parity.hl7_runner` |
-| Evidence and drift | Done — deterministic hashes, config snapshots, package versions, drift comparison |
+| Official package coverage | Partial — `.tgz` loading, version-aware canonicals, lazy definitions, content references, and differential inheritance are implemented; edge cases remain matrix-gated |
+| Profile and IG support | Complete for the 61 evaluated R4 JSON profile-module cases; broader IG and cross-version coverage remains matrix-gated |
+| FHIRPath parity | Partial — `fhirpathpy` backend with LRU caching, root-resource variables, contained-reference resolution, and explicit evaluators for unsupported standard expressions |
+| Terminology parity | Partial — local-first package resolution and explicit remote FHIR operations are implemented; exhaustive terminology semantics are not claimed |
+| Reference and Bundle parity | Partial — local references and an injectable same-origin bounded external resolver are implemented; all edge cases remain matrix-gated |
+| HL7 conformance suite | Partial — every manifest case is recorded as evaluated or skipped, with JSON/Markdown matrices and regression detection |
+| Evidence and drift | Partial — resource, scan, backend, terminology, and API-scenario evidence is recorded; matrix expansion continues |
 
-### Remaining gaps (12 mismatches)
+### Remaining gaps
 
-- **Display name validation** (4 cases) — requires external LOINC/CVX terminology data not bundled in the R4 core package
-- **Versioned Bundle reference resolution** (2 cases) — ambiguous references with multiple versioned entries, CHECK_EXISTS_AND_TYPE validation
-- **Extension context matching** (1 case) — parent path acceptance for primitive child element contexts
-- **XHTML narrative validation** (1 case) — txt-1 constraint and invalid attribute detection
-- **Advanced slicing** (1 case) — duplicate slicing definitions on extension elements
-- **URN reference resolution** (1 case) — NarrativeLink extension validation and document entry reachability
-- **Profile magic codes** (1 case) — vital signs body temperature LOINC code enforcement
-- **Package-local terminology** (1 case) — ValueSet membership from custom IG packages
+Thirteen evaluated cases outside the profile module still have pass/fail mismatches. Cross-version resources, XML input, and unsupported modules remain explicitly skipped. The generated JSON and Markdown coverage matrices are the authoritative case-level record; this roadmap does not relabel those gaps as complete.

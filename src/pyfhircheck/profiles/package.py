@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any, Iterable
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlparse
-from urllib.request import urlopen
+from urllib.request import Request, urlopen
 
 from pyfhircheck.config import PackageConfig
 from pyfhircheck.exceptions import PackageError
@@ -127,6 +127,13 @@ def iter_package_resources(paths: Iterable[str], remote_sources: Iterable[str] =
         payload = _read_url(source, timeout=30)
         if payload is None:
             continue
+        try:
+            remote_resource = json.loads(payload.decode("utf-8"))
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            remote_resource = None
+        if _resource_type_matches(remote_resource, resource_types):
+            yield remote_resource
+            continue
         with tempfile.NamedTemporaryFile(suffix=".tgz") as tmp:
             tmp.write(payload)
             tmp.flush()
@@ -226,7 +233,11 @@ def _read_url(source: str, timeout: int, attempts: int = 3) -> bytes | None:
     last_error: Exception | None = None
     for attempt in range(attempts):
         try:
-            with urlopen(source, timeout=timeout) as response:
+            request = Request(
+                source,
+                headers={"Accept": "application/fhir+json, application/json, application/octet-stream"},
+            )
+            with urlopen(request, timeout=timeout) as response:  # noqa: S310 - caller-provided package/profile source.
                 payload = response.read()
                 return payload if isinstance(payload, bytes) else bytes(payload)
         except (HTTPError, URLError, TimeoutError, OSError, ValueError) as exc:

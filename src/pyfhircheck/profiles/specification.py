@@ -195,6 +195,32 @@ class SpecificationDefinitions:
                         choices=tuple(choices),
                         children=current.children,
                     )
+        content_references = {
+            path[len(resource_type) + 1 :]: reference.removeprefix(f"#{resource_type}.")
+            for element in elements
+            for path in (element.get("path"),)
+            for reference in (element.get("contentReference"),)
+            if isinstance(path, str)
+            and path.startswith(f"{resource_type}.")
+            and isinstance(reference, str)
+            and reference.startswith(f"#{resource_type}.")
+        }
+        for path, target_path in content_references.items():
+            target = _element_at_path(resource_elements, target_path)
+            current = _element_at_path(resource_elements, path)
+            if target is not None and current is not None and target.children:
+                replacement = ElementDef(
+                    types=current.types,
+                    min=current.min,
+                    max=current.max,
+                    required_binding=current.required_binding,
+                    extensible_binding=current.extensible_binding,
+                    target_types=current.target_types,
+                    modifier=current.modifier,
+                    choices=current.choices,
+                    children=target.children,
+                )
+                _replace_element_at_path(resource_elements, path, replacement)
         return ResourceDef(required=tuple(sorted(set(required))), elements=resource_elements)
 
     def _complex_type_fields(self, type_name: str, elements: list[dict[str, Any]]) -> dict[str, tuple[type, ...]]:
@@ -292,6 +318,40 @@ def _direct_child(root: str, path: Any) -> str | None:
     return remainder
 
 
+def _element_at_path(elements: dict[str, ElementDef], path: str) -> ElementDef | None:
+    current_elements = elements
+    current: ElementDef | None = None
+    for part in path.split("."):
+        current = current_elements.get(part)
+        if current is None:
+            return None
+        current_elements = current.children or {}
+    return current
+
+
+def _replace_element_at_path(elements: dict[str, ElementDef], path: str, replacement: ElementDef) -> None:
+    parts = path.split(".")
+    if len(parts) == 1:
+        elements[parts[0]] = replacement
+        return
+    parent = elements.get(parts[0])
+    if parent is None or parent.children is None:
+        return
+    children = dict(parent.children)
+    _replace_element_at_path(children, ".".join(parts[1:]), replacement)
+    elements[parts[0]] = ElementDef(
+        types=parent.types,
+        min=parent.min,
+        max=parent.max,
+        required_binding=parent.required_binding,
+        extensible_binding=parent.extensible_binding,
+        target_types=parent.target_types,
+        modifier=parent.modifier,
+        choices=parent.choices,
+        children=children,
+    )
+
+
 _FHIRPATH_SYSTEM_TYPE_MAP = {
     "http://hl7.org/fhirpath/System.String": "string",
     "http://hl7.org/fhirpath/System.Boolean": "boolean",
@@ -303,8 +363,18 @@ _FHIRPATH_SYSTEM_TYPE_MAP = {
 }
 
 
+def _element_type_codes(element: dict[str, Any]) -> list[str]:
+    return [
+        _FHIRPATH_SYSTEM_TYPE_MAP.get(code, code)
+        for type_entry in element.get("type", [])
+        if isinstance(type_entry, dict)
+        for code in (type_entry.get("code"),)
+        if isinstance(code, str)
+    ]
+
+
 def _element_def(element: dict[str, Any]) -> ElementDef | None:
-    type_codes = [_FHIRPATH_SYSTEM_TYPE_MAP.get(type_entry.get("code"), type_entry.get("code")) for type_entry in element.get("type", []) if isinstance(type_entry, dict)]
+    type_codes = _element_type_codes(element)
     if not type_codes:
         if isinstance(element.get("contentReference"), str):
             type_codes = ["BackboneElement"]
@@ -314,7 +384,7 @@ def _element_def(element: dict[str, Any]) -> ElementDef | None:
     binding: dict[str, Any] = binding_raw if isinstance(binding_raw, dict) else {}
     strength = binding.get("strength")
     value_set = binding.get("valueSet")
-    binding_name = value_set.rsplit("/", 1)[-1].split("|")[0] if isinstance(value_set, str) else None
+    binding_name = value_set if isinstance(value_set, str) else None
     target_profiles: list[str] = []
     for type_entry in element.get("type", []):
         if isinstance(type_entry, dict) and type_entry.get("code") == "Reference":
@@ -351,7 +421,7 @@ def _choice_names(prefix: str, element: dict[str, Any]) -> list[str]:
 
 
 def _python_types(element: dict[str, Any]) -> tuple[type, ...]:
-    type_codes = [_FHIRPATH_SYSTEM_TYPE_MAP.get(type_entry.get("code"), type_entry.get("code")) for type_entry in element.get("type", []) if isinstance(type_entry, dict)]
+    type_codes = _element_type_codes(element)
     types: list[type] = []
     for code in type_codes:
         mapped = PYTHON_TYPES.get(str(code))

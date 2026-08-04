@@ -10,7 +10,7 @@ from typing import Any
 from pyfhircheck.config import ValidatorConfig
 from pyfhircheck.core.engine import Validator
 from pyfhircheck.models import Severity
-from pyfhircheck.parity.rules import RULE_CLASSES, SupportLevel, issue_code_to_rule_class
+from pyfhircheck.parity.rules import RULE_CLASSES, SupportLevel
 
 
 HAPI_JAR_NAME = "validator_cli.jar"
@@ -332,7 +332,7 @@ def generate_report(results: list[CaseResult]) -> dict[str, Any]:
             entry["falseNegatives"] += 1
     for entry in by_rule.values():
         supported = entry["total"] - entry["unsupported"]
-        entry["parityPct"] = round(entry["matches"] / supported * 100, 1) if supported else 0.0
+        entry["selectedCaseAgreementPct"] = round(entry["matches"] / supported * 100, 1) if supported else 0.0
 
     supported_total = len(supported_results)
     parity_pct = round(matches / supported_total * 100, 1) if supported_total else 0.0
@@ -346,7 +346,7 @@ def generate_report(results: list[CaseResult]) -> dict[str, Any]:
         "falseNegatives": len(false_negatives),
         "mismatchedPaths": all_mismatched_paths,
         "mismatchedCategories": all_mismatched_cats,
-        "parityPct": parity_pct,
+        "selectedCaseAgreementPct": parity_pct,
         "byRuleClass": dict(sorted(by_rule.items())),
         "falsePositiveDetails": [
             {"caseId": r.case_id, "ruleClass": r.rule_class, "description": r.description}
@@ -389,16 +389,16 @@ def format_report(report: dict[str, Any]) -> str:
     lines.append(f"Pass/fail matches: {report['passFailMatches']}")
     lines.append(f"False positives:   {report['falsePositives']}")
     lines.append(f"False negatives:   {report['falseNegatives']}")
-    lines.append(f"Parity:            {report['parityPct']}%")
+    lines.append(f"Selected-case pass/fail agreement:            {report['selectedCaseAgreementPct']}%")
     lines.append("")
     lines.append("BY RULE CLASS:")
-    lines.append(f"{'Rule Class':<30} {'Support':<20} {'Match':>5} {'FP':>4} {'FN':>4} {'Parity':>8}")
+    lines.append(f"{'Rule Class':<30} {'Support':<20} {'Match':>5} {'FP':>4} {'FN':>4} {'Agreement':>8}")
     lines.append("-" * 75)
     for name, info in report["byRuleClass"].items():
         lines.append(
             f"{name:<30} {info['support']:<20} {info['matches']:>5} "
             f"{info['falsePositives']:>4} {info['falseNegatives']:>4} "
-            f"{info['parityPct']:>7.1f}%"
+            f"{info['selectedCaseAgreementPct']:>7.1f}%"
         )
     if report["falsePositiveDetails"]:
         lines.append("")

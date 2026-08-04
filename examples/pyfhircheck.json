@@ -28,7 +28,7 @@
     "resolveLocalReferences": true
   },
   "evidenceOutputDir": "evidence",
-  "serverValidationTargets": [
+  "scanResourceTypes": [
     "Patient"
   ]
 }

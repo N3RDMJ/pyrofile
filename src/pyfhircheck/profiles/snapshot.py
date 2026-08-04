@@ -14,6 +14,9 @@ class SnapshotResolver:
             type_name = sd.get("type")
             if isinstance(url, str):
                 self._by_url[url] = sd
+                version = sd.get("version")
+                if isinstance(version, str):
+                    self._by_url[f"{url}|{version}"] = sd
             if isinstance(type_name, str) and sd.get("snapshot", {}).get("element"):
                 self._by_type.setdefault(type_name, sd)
 
@@ -55,6 +58,8 @@ class SnapshotResolver:
             return []
 
         base_sd = self._by_url.get(base_definition)
+        if base_sd is None and "|" in base_definition:
+            base_sd = self._by_url.get(base_definition.split("|", 1)[0])
         if base_sd is None:
             type_name = sd.get("type")
             if isinstance(type_name, str):

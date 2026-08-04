@@ -3,7 +3,9 @@ from __future__ import annotations
 from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
+from collections.abc import Callable
 from typing import Any
+from pyfhircheck.terminology.service import FhirTerminologyService, TerminologyService
 from urllib.parse import urlparse
 from uuid import uuid4
 
@@ -69,6 +71,36 @@ def _is_conditional_reference(reference: str) -> bool:
     return "?" in reference and "/" in reference
 
 
+def _url_origin(url: str) -> tuple[str, str | None, int | None]:
+    parsed = urlparse(url)
+    default_port = 443 if parsed.scheme.lower() == "https" else 80 if parsed.scheme.lower() == "http" else None
+    return parsed.scheme.lower(), parsed.hostname.lower() if parsed.hostname else None, parsed.port or default_port
+
+
+def _local_xml_name(name: str) -> str:
+    return name.rsplit("}", 1)[-1]
+
+
+def _questionnaire_answer_fields(question_type: Any) -> tuple[str, ...]:
+    fields = {
+        "boolean": ("valueBoolean",),
+        "decimal": ("valueDecimal",),
+        "integer": ("valueInteger",),
+        "date": ("valueDate",),
+        "dateTime": ("valueDateTime",),
+        "time": ("valueTime",),
+        "string": ("valueString",),
+        "text": ("valueString",),
+        "url": ("valueUri",),
+        "choice": ("valueCoding",),
+        "open-choice": ("valueCoding", "valueString"),
+        "attachment": ("valueAttachment",),
+        "reference": ("valueReference",),
+        "quantity": ("valueQuantity",),
+    }
+    return fields.get(question_type, ())
+
+
 VALUE_FIELD_TYPES = {
     "valueString": "string",
     "valueBoolean": "boolean",
@@ -100,7 +132,7 @@ _CHOICE_SUFFIX_TO_FHIR_TYPE: dict[str, str] = {
 }
 
 
-_SKIP_INVARIANTS = {"ext-1", "ele-1", "dom-6", "con-1", "bdl-5", "vsd-6"}
+_SKIP_INVARIANTS: set[str] = set()
 
 logger = get_logger("engine")
 
@@ -122,13 +154,20 @@ def _extract_ig_globals(paths: list[str]) -> dict[str, list[str]]:
     return globals_map
 
 
-def _codeable_concept_codes(value: Any) -> list[str]:
+def _coded_value_codes(value: Any) -> list[str]:
     if not isinstance(value, dict):
         return []
+    codes: list[str] = []
+    if isinstance(value.get("code"), str):
+        codes.append(value["code"])
     codings = value.get("coding")
-    if not isinstance(codings, list):
-        return []
-    return [c["code"] for c in codings if isinstance(c, dict) and isinstance(c.get("code"), str)]
+    if isinstance(codings, list):
+        codes.extend(
+            coding["code"]
+            for coding in codings
+            if isinstance(coding, dict) and isinstance(coding.get("code"), str)
+        )
+    return list(dict.fromkeys(codes))
 
 
 def _choice_field_present(resource: dict[str, Any], field: str) -> bool:
@@ -142,8 +181,31 @@ def _choice_field_present(resource: dict[str, Any], field: str) -> bool:
 
 
 class Validator:
-    def __init__(self, config: ValidatorConfig | None = None):
+    def __init__(
+        self,
+        config: ValidatorConfig | None = None,
+        *,
+        backend: str | None = None,
+        terminology_service: TerminologyService | None = None,
+        external_reference_resolver: Callable[[str], dict[str, Any] | None] | None = None,
+        reference_origin: str | None = None,
+        max_external_references: int = 20,
+    ):
         self.config = config or ValidatorConfig()
+        self.backend = backend or self.config.backend
+        if self.backend not in {"native", "hl7"}:
+            from pyfhircheck.exceptions import ConfigError
+
+            raise ConfigError("backend must be one of: native, hl7")
+        if max_external_references <= 0:
+            from pyfhircheck.exceptions import ConfigError
+
+            raise ConfigError("max_external_references must be greater than zero")
+        self.external_reference_resolver = external_reference_resolver
+        self.reference_origin = reference_origin
+        self.max_external_references = max_external_references
+        self._external_reference_count = 0
+        self._active_reference_origin: str | None = reference_origin
         self.resolved_packages = PackageResolver(self.config.package_cache_dir).resolve_with_dependencies(self.config.packages)
         package_paths = [package.path for package in self.resolved_packages]
         all_local_package_paths = [*package_paths, *self.config.local_package_paths]
@@ -157,7 +219,28 @@ class Validator:
         self.complex_type_elements = specification.complex_type_elements
         self.loaded_structure_definitions = specification.loaded_structure_definitions
         self.merged_snapshots = specification.merged_snapshots + self.profile_registry.merged_snapshots
-        self.terminology = TerminologyResolver(self.config.terminology, all_local_package_paths, self.config.remote_package_sources)
+        remote_terminology = terminology_service
+        if remote_terminology is None and self.config.terminology.endpoint:
+            terminology_config = self.config.terminology
+            terminology_endpoint = terminology_config.endpoint
+            assert terminology_endpoint is not None
+            remote_terminology = FhirTerminologyService(
+                terminology_endpoint,
+                fhir_version=self.config.fhir_version,
+                bearer_token_env=terminology_config.bearer_token_env,
+                timeout_seconds=terminology_config.timeout_seconds,
+                retry_attempts=terminology_config.retry_attempts,
+                max_response_bytes=terminology_config.max_response_bytes,
+                cache_dir=terminology_config.cache_dir,
+                circuit_failure_threshold=terminology_config.circuit_failure_threshold,
+                circuit_cooldown_seconds=terminology_config.circuit_cooldown_seconds,
+            )
+        self.terminology = TerminologyResolver(
+            self.config.terminology,
+            all_local_package_paths,
+            self.config.remote_package_sources,
+            remote_terminology,
+        )
         self.ig_global_profiles = _extract_ig_globals(all_local_package_paths)
         self.custom_rules = CustomRuleRunner(self.config.custom_rules)
         logger.info(
@@ -180,6 +263,8 @@ class Validator:
         input_source: str = "files",
         reference_file_paths: list[Path] | None = None,
     ) -> ValidationReport:
+        if self.backend == "hl7":
+            return self._validate_files_with_hl7(file_paths, input_source)
         issues: list[ValidationIssue] = []
         resources: list[dict[str, Any]] = []
         validation_resources: list[dict[str, Any]] = []
@@ -209,6 +294,30 @@ class Validator:
         issues.extend(self._validate_resources(validation_resources, reference_index))
         return self._report(issues, resources, input_source, input_payloads, input_hashes)
 
+    def _validate_files_with_hl7(self, file_paths: list[Path], input_source: str) -> ValidationReport:
+        issues: list[ValidationIssue] = []
+        resources: list[dict[str, Any]] = []
+        payloads: list[Any] = []
+        input_hashes: dict[str, str] = {}
+        backend_runs: list[dict[str, Any]] = []
+        for file_path in sorted(file_paths):
+            try:
+                input_hashes[str(file_path)] = file_sha256(file_path)
+            except OSError:
+                pass
+            data, error = load_json_file(file_path)
+            if error or not isinstance(data, dict):
+                issues.append(ValidationIssue(Severity.ERROR, "json.invalid", f"Invalid FHIR JSON: {error or 'root is not an object'}", path=str(file_path), source="json"))
+                continue
+            payloads.append(data)
+            report = self.validate_resource(data, input_source=str(file_path))
+            issues.extend(report.issues)
+            resources.append(data)
+            backend_runs.append(report.backend)
+        combined = self._report(issues, resources, input_source, payloads, input_hashes)
+        combined.backend = {"name": "hl7", "version": "6.10.0", "runs": backend_runs}
+        return combined
+
     def _reference_index(self, file_paths: list[Path]) -> dict[str, dict[str, Any]]:
         index: dict[str, dict[str, Any]] = {}
         for file_path in sorted(file_paths):
@@ -225,16 +334,30 @@ class Validator:
                     if isinstance(resource, dict)
                 )
             for resource in candidates:
-                if isinstance(resource, dict) and (key := resource_key(resource)):
+                if not isinstance(resource, dict):
+                    continue
+                if key := resource_key(resource):
                     index[key] = resource
+                canonical = resource.get("url")
+                if isinstance(canonical, str):
+                    index[canonical] = resource
+                    version = resource.get("version")
+                    if isinstance(version, str):
+                        index[f"{canonical}|{version}"] = resource
         return index
 
     def validate_resource(self, resource: dict[str, Any], input_source: str = "memory") -> ValidationReport:
+        if self.backend == "hl7":
+            from pyfhircheck.hl7_backend import Hl7ValidatorBackend
+
+            return Hl7ValidatorBackend(self.config).validate_resource(self, resource, input_source)
         import json as _json
+        self._external_reference_count = 0
+        self._active_reference_origin = self.reference_origin or (input_source if input_source.startswith(("http://", "https://")) else None)
         resource_size = len(_json.dumps(resource).encode("utf-8"))
         if resource_size > 1_048_576:
             return self._report(
-                [ValidationIssue(Severity.ERROR, "structure.size", f"value is longer than permitted maximum length of 1 MB (1048576 bytes)", resource.get("resourceType", ""), resource.get("id"), "", source="structure")],
+                [ValidationIssue(Severity.ERROR, "structure.size", "value is longer than permitted maximum length of 1 MB (1048576 bytes)", resource.get("resourceType", ""), resource.get("id"), "", source="structure")],
                 [resource], input_source, [resource], {},
             )
         if resource.get("resourceType") == "Bundle":
@@ -245,50 +368,13 @@ class Validator:
             issues = self._validate_resources(resources)
         return self._report(issues, resources, input_source, [resource], {})
 
-    def validate_server(self, base_url: str) -> ValidationReport:
-        import json
-        from urllib.error import HTTPError, URLError
-        from urllib.request import urlopen
+    def scan_server(self, base_url: str) -> ValidationReport:
+        from pyfhircheck.api import ApiScanOptions, _scan_api_with_validator
 
-        targets = self.config.server_validation_targets or ["Patient"]
-        resources: list[dict[str, Any]] = []
-        validation_resources: list[dict[str, Any]] = []
-        issues: list[ValidationIssue] = []
-        payloads: list[Any] = []
-        for resource_type in targets:
-            url = f"{base_url.rstrip('/')}/{resource_type}"
-            seen_pages: set[str] = set()
-            page_url: str | None = url
-            while page_url and page_url not in seen_pages:
-                seen_pages.add(page_url)
-                try:
-                    with urlopen(page_url, timeout=15) as response:
-                        data = json.loads(response.read().decode("utf-8"))
-                except (HTTPError, URLError, TimeoutError, OSError, json.JSONDecodeError, UnicodeDecodeError) as exc:
-                    issues.append(ValidationIssue(Severity.ERROR, "server.fetch", f"Could not fetch {page_url}: {exc}", resource_type, path=page_url, source="server"))
-                    break
-                payloads.append(data)
-                if isinstance(data, dict) and data.get("resourceType") == "Bundle":
-                    bundle_resources, bundle_issues, bundle_index = self._validate_bundle(data)
-                    resources.extend(bundle_resources)
-                    issues.extend(self._validate_resources(bundle_resources[1:], bundle_index, bundle_entry=True))
-                    issues.extend(bundle_issues)
-                    page_url = self._next_link(data)
-                elif isinstance(data, dict):
-                    resources.append(data)
-                    validation_resources.append(data)
-                    break
-        issues.extend(self._validate_resources(validation_resources))
-        return self._report(issues, resources, base_url, payloads, {})
-
-    def _next_link(self, bundle: dict[str, Any]) -> str | None:
-        for link in bundle.get("link", []):
-            if not isinstance(link, dict) or link.get("relation") != "next":
-                continue
-            url = link.get("url")
-            if isinstance(url, str):
-                return url
-        return None
+        options = ApiScanOptions(
+            resource_types=tuple(self.config.scan_resource_types) if self.config.scan_resource_types else None
+        )
+        return _scan_api_with_validator(base_url, validator=self, options=options)
 
     def _searchset_expected_types(self, bundle: dict[str, Any]) -> set[str]:
         for link in bundle.get("link", []):
@@ -433,6 +519,13 @@ class Validator:
 
     def _validate_resources(self, resources: list[dict[str, Any]], index: dict[str, dict[str, Any]] | None = None, *, bundle_entry: bool = False) -> list[ValidationIssue]:
         index = {**(index or {}), **{key: resource for resource in resources if (key := resource_key(resource))}}
+        for resource in resources:
+            canonical = resource.get("url")
+            if isinstance(canonical, str):
+                index[canonical] = resource
+                version = resource.get("version")
+                if isinstance(version, str):
+                    index[f"{canonical}|{version}"] = resource
         issues: list[ValidationIssue] = []
         seen: dict[str, list[str | None]] = {}
         for resource in resources:
@@ -502,6 +595,9 @@ class Validator:
                         ))
         issues.extend(self._validate_meta_profiles(resource, definition, bundle_entry=bundle_entry))
         issues.extend(self._validate_contained(resource))
+        issues.extend(self._validate_narrative(resource))
+        if resource_type == "QuestionnaireResponse":
+            issues.extend(self._validate_questionnaire_response(resource, index))
         base_profile_url = f"http://hl7.org/fhir/StructureDefinition/{resource_type}"
         base_profile = self.profile_registry.get(base_profile_url)
         if base_profile is not None:
@@ -512,6 +608,9 @@ class Validator:
                 if result is False:
                     sev = Severity.ERROR if invariant_severity == "error" else Severity.WARNING
                     issues.append(ValidationIssue(sev, f"invariant.{key}", f"Constraint failed: {key}: '{expression}'", resource_type, resource_id, resource_type, source="invariant"))
+                elif result is None:
+                    sev = Severity.ERROR if invariant_severity == "error" else Severity.WARNING
+                    issues.append(ValidationIssue(sev, f"invariant.unsupported.{key}", f"FHIRPath invariant could not be evaluated: {expression}", resource_type, resource_id, resource_type, source="fhirpath"))
             issues.extend(self._validate_profile_element_constraints(resource, base_profile_url, base_profile))
         return issues
 
@@ -541,7 +640,7 @@ class Validator:
         for idx, item in enumerate(values):
             item_path = f"{path}[{idx}]" if isinstance(value, list) else path
             issues.extend(self._validate_type(resource_type, resource_id, item_path, item, element, index, contained_refs or {}))
-            item_codes = [item] if isinstance(item, str) else _codeable_concept_codes(item)
+            item_codes = [item] if isinstance(item, str) else _coded_value_codes(item)
             if element.required_binding:
                 for code in item_codes:
                     contains = self.terminology.contains(element.required_binding, code)
@@ -604,10 +703,13 @@ class Validator:
                 if element.target_types and "Resource" not in element.target_types and ref_type is not None and ref_type not in element.target_types:
                     issues.append(ValidationIssue(Severity.ERROR, "reference.type", f"Reference {ref} does not match allowed target type(s) {', '.join(element.target_types)}", resource_type, resource_id, path, source="reference"))
                 local_key = _reference_local_key(ref)
-                if ref.startswith(("http://", "https://")) and index and ref not in index and local_key not in index:
-                    issues.append(ValidationIssue(Severity.WARNING, "reference.external", f"External reference {ref} was not resolved locally", resource_type, resource_id, path, source="reference"))
+                if ref.startswith(("http://", "https://")) and ref not in index and local_key not in index:
+                    issues.extend(self._resolve_external_reference(ref, element, resource_type, resource_id, path))
                 elif ref and not ref.startswith(("http://", "https://", "urn:oid:")) and ref not in index and local_key not in index and index:
-                    issues.append(ValidationIssue(Severity.WARNING, "reference.unresolved", f"Reference {ref} does not resolve in local validation set", resource_type, resource_id, path, source="reference"))
+                    if self.external_reference_resolver is not None:
+                        issues.extend(self._resolve_external_reference(ref, element, resource_type, resource_id, path))
+                    else:
+                        issues.append(ValidationIssue(Severity.WARNING, "reference.unresolved", f"Reference {ref} does not resolve in local validation set", resource_type, resource_id, path, source="reference"))
         elif primitive == "Resource":
             ok = isinstance(value, dict) and isinstance(value.get("resourceType"), str)
         elif primitive == "Extension":
@@ -624,6 +726,33 @@ class Validator:
         if not ok:
             issues.append(ValidationIssue(Severity.ERROR, "datatype.invalid", f"{path} must be {', '.join(expected)}", resource_type, resource_id, path, source="datatype"))
         return issues
+
+    def _resolve_external_reference(
+        self,
+        reference: str,
+        element: ElementDef,
+        resource_type: str,
+        resource_id: str | None,
+        path: str,
+    ) -> list[ValidationIssue]:
+        if self.external_reference_resolver is None:
+            return [ValidationIssue(Severity.WARNING, "reference.external", f"External reference {reference} was not resolved locally", resource_type, resource_id, path, source="reference")]
+        if reference.startswith(("http://", "https://")):
+            if self._active_reference_origin is None or _url_origin(reference) != _url_origin(self._active_reference_origin):
+                return [ValidationIssue(Severity.WARNING, "reference.external.cross-origin", f"External reference {reference} was not resolved because it is outside the allowed origin", resource_type, resource_id, path, source="reference")]
+        if self._external_reference_count >= self.max_external_references:
+            return [ValidationIssue(Severity.WARNING, "reference.external.limit", f"External reference resolution stopped at the {self.max_external_references}-request limit", resource_type, resource_id, path, source="reference")]
+        self._external_reference_count += 1
+        try:
+            resolved = self.external_reference_resolver(reference)
+        except Exception as exc:  # noqa: BLE001 - resolver failures become bounded validation issues.
+            return [ValidationIssue(Severity.WARNING, "reference.external.failure", f"External reference resolver failed for {reference}", resource_type, resource_id, path, diagnostics=str(exc), source="reference")]
+        if not isinstance(resolved, dict) or not isinstance(resolved.get("resourceType"), str):
+            return [ValidationIssue(Severity.WARNING, "reference.external.unresolved", f"External reference {reference} did not resolve to a FHIR resource", resource_type, resource_id, path, source="reference")]
+        target_type = resolved["resourceType"]
+        if element.target_types and "Resource" not in element.target_types and target_type not in element.target_types:
+            return [ValidationIssue(Severity.ERROR, "reference.type", f"Resolved reference {reference} has type {target_type}, expected {', '.join(element.target_types)}", resource_type, resource_id, path, source="reference")]
+        return []
 
     def _merged_backbone_children(self, resource_type: str, path: str, children: dict[str, ElementDef]) -> dict[str, ElementDef]:
         r4_def = r4_resource_def(resource_type)
@@ -657,7 +786,7 @@ class Validator:
             for idx, item in enumerate(items):
                 item_path = f"{field_path}[{idx}]" if isinstance(field_value, list) else field_path
                 issues.extend(self._validate_type(resource_type, resource_id, item_path, item, field_def, index, contained_refs))
-                child_codes = [item] if isinstance(item, str) else _codeable_concept_codes(item)
+                child_codes = [item] if isinstance(item, str) else _coded_value_codes(item)
                 if field_def.required_binding:
                     for bound_code in child_codes:
                         contains = self.terminology.contains(field_def.required_binding, bound_code)
@@ -707,7 +836,7 @@ class Validator:
                     items = item if isinstance(item, list) else [item]
                     for idx, sub_item in enumerate(items):
                         item_path = f"{child_path}[{idx}]" if isinstance(item, list) else child_path
-                        sub_codes = [sub_item] if isinstance(sub_item, str) else _codeable_concept_codes(sub_item)
+                        sub_codes = [sub_item] if isinstance(sub_item, str) else _coded_value_codes(sub_item)
                         if elem_def.required_binding:
                             for bound_code in sub_codes:
                                 contains = self.terminology.contains(elem_def.required_binding, bound_code)
@@ -739,7 +868,7 @@ class Validator:
             coding_code = value.get("code")
             if isinstance(coding_system, str):
                 if not coding_system.startswith(("http://", "https://", "urn:")):
-                    issues.append(ValidationIssue(Severity.ERROR, "datatype.invalid", f"Coding.system must be an absolute reference, not a local reference", resource_type, resource_id, f"{path}.system", source="datatype"))
+                    issues.append(ValidationIssue(Severity.ERROR, "datatype.invalid", "Coding.system must be an absolute reference, not a local reference", resource_type, resource_id, f"{path}.system", source="datatype"))
                 if isinstance(coding_code, str):
                     valid = self.terminology.validate_coding(coding_system, coding_code)
                     if valid is False:
@@ -767,7 +896,7 @@ class Validator:
                     if isinstance(stated_size, int) and len(decoded) != stated_size:
                         issues.append(ValidationIssue(Severity.ERROR, "datatype.invalid", f"Stated Attachment Size {stated_size} does not match actual attachment size {len(decoded)}", resource_type, resource_id, f"{path}.size", source="datatype"))
                 except Exception:
-                    issues.append(ValidationIssue(Severity.ERROR, "datatype.invalid", f"The base64 content in the data element is not valid base64", resource_type, resource_id, f"{path}.data", source="datatype"))
+                    issues.append(ValidationIssue(Severity.ERROR, "datatype.invalid", "The base64 content in the data element is not valid base64", resource_type, resource_id, f"{path}.data", source="datatype"))
             att_url = value.get("url")
             if isinstance(att_url, str) and not self.config.allow_example_urls and _is_example_url(att_url):
                 issues.append(ValidationIssue(Severity.ERROR, "value.example-url", f"Example URLs are not allowed in this context ({att_url})", resource_type, resource_id, f"{path}.url", source="structure"))
@@ -841,11 +970,26 @@ class Validator:
         allowed.add(resource_path)
         for ctx_type, ctx_expr in ext_def.contexts:
             if ctx_type == "element":
+                if (
+                    resource_type == "StructureDefinition"
+                    and ctx_expr == "ElementDefinition.type.code"
+                    and resource_path.endswith(".element.type")
+                ):
+                    return True
                 if ctx_expr in allowed:
                     return True
                 ctx_type_name = ctx_expr.split(".")[0] if "." in ctx_expr else ctx_expr
                 ctx_tail = ctx_expr[len(ctx_type_name):]
                 if resource_path.endswith(ctx_tail) and ctx_type_name not in r4_all_resource_types():
+                    return True
+            elif ctx_type == "resource":
+                if ctx_expr in {resource_type, "Resource", "DomainResource"}:
+                    return True
+            elif ctx_type == "fhirpath":
+                normalized = ctx_expr.strip()
+                if normalized in {"$this", "%resource", resource_type, f"%resource is {resource_type}"}:
+                    return True
+                if normalized.endswith(f" is {resource_type}") and resource_path == resource_type:
                     return True
         return False
 
@@ -911,8 +1055,8 @@ class Validator:
                         if rk.startswith(prefix) and rk != prefix and len(rk) > len(prefix) and rk[len(prefix)].isupper():
                             value = resource[rk]
                             break
-                vs_key = value_set.split("|")[0].rsplit("/", 1)[-1]
-                codes = [value] if isinstance(value, str) else _codeable_concept_codes(value)
+                vs_key = value_set
+                codes = [value] if isinstance(value, str) else _coded_value_codes(value)
                 for code in codes:
                     contains = self.terminology.contains(vs_key, code)
                     if contains is False and strength == "required":
@@ -927,7 +1071,8 @@ class Validator:
                     issue_severity = Severity.ERROR if invariant_severity == "error" else Severity.WARNING
                     issues.append(ValidationIssue(issue_severity, f"profile.invariant.{key}", f"FHIRPath invariant failed: {expression}", resource_type, resource_id, resource_type, profile_url, source="fhirpath"))
                 elif result is None:
-                    issues.append(ValidationIssue(Severity.WARNING, f"profile.invariant.unsupported.{key}", f"FHIRPath invariant is not supported by the lightweight evaluator: {expression}", resource_type, resource_id, resource_type, profile_url, source="fhirpath"))
+                    issue_severity = Severity.ERROR if invariant_severity == "error" else Severity.WARNING
+                    issues.append(ValidationIssue(issue_severity, f"profile.invariant.unsupported.{key}", f"FHIRPath invariant could not be evaluated: {expression}", resource_type, resource_id, resource_type, profile_url, source="fhirpath"))
         return issues
 
     def _validate_profile_slices(self, resource: dict[str, Any], profile_url: str, profile: Any) -> list[ValidationIssue]:
@@ -983,23 +1128,30 @@ class Validator:
                         strength, value_set = child_constraint.binding
                         for child in child_values:
                             if isinstance(child, str):
-                                contains = self.terminology.contains(value_set.rsplit("/", 1)[-1], child)
+                                contains = self.terminology.contains(value_set, child)
                                 if contains is False and strength == "required":
                                     issues.append(ValidationIssue(Severity.ERROR, "profile.slice.element.binding.required", f"Code {child!r} is not in required ValueSet {value_set}", resource_type, resource_id, f"{issue_path}.{child_path}", profile_url, source="profile"))
                                 elif contains is False and strength == "extensible":
                                     issues.append(ValidationIssue(Severity.WARNING, "profile.slice.element.binding.extensible", f"Code {child!r} is not in extensible ValueSet {value_set}", resource_type, resource_id, f"{issue_path}.{child_path}", profile_url, source="profile"))
         slicing_rules = profile.slicing_rules or {}
         for sliced_path, rules in slicing_rules.items():
-            if rules != "closed":
-                continue
             if sliced_path.endswith("[x]"):
                 parent_values = self._choice_type_values(resource, sliced_path)
             else:
                 parent_values = values_at_path(resource, sliced_path)
             matched_indices_for_path = sliced_paths_matched.get(sliced_path, set())
-            for idx, value in enumerate(parent_values):
-                if idx not in matched_indices_for_path:
+            if rules == "closed":
+                for idx, value in enumerate(parent_values):
+                    if idx in matched_indices_for_path:
+                        continue
                     issues.append(ValidationIssue(Severity.ERROR, "profile.slice.closed", f"Element at {resource_type}.{sliced_path}[{idx}] does not match any defined slice", resource_type, resource_id, f"{resource_type}.{sliced_path}[{idx}]", profile_url, source="profile"))
+            elif rules == "openAtEnd":
+                unmatched_seen = False
+                for idx, _ in enumerate(parent_values):
+                    if idx not in matched_indices_for_path:
+                        unmatched_seen = True
+                    elif unmatched_seen:
+                        issues.append(ValidationIssue(Severity.ERROR, "profile.slice.open-at-end", f"Named slice at {resource_type}.{sliced_path}[{idx}] appears after an open item", resource_type, resource_id, f"{resource_type}.{sliced_path}[{idx}]", profile_url, source="profile"))
         return issues
 
     def _choice_type_values(self, resource: dict[str, Any], choice_path: str) -> list[dict[str, Any]]:
@@ -1068,9 +1220,14 @@ class Validator:
         if kind == "exists":
             if path == "$this":
                 return True
-            return bool(values_at_path(value, resolved_path))
+            present = bool(values_at_path(value, resolved_path))
+            constraint = (slice_constraint.elements or {}).get(resolved_path)
+            expected = not (constraint is not None and constraint.max == "0")
+            return present is expected
         if kind == "type":
             return self._matches_type_discriminator(value, path, slice_constraint)
+        if kind == "profile":
+            return self._matches_profile_discriminator(value, resolved_path, slice_constraint)
         if kind in ("pattern", "value") and path == "$this":
             if slice_constraint.pattern is not None:
                 return _matches_pattern(value, slice_constraint.pattern)
@@ -1084,6 +1241,23 @@ class Validator:
                 if element_constraint.fixed is not None or element_constraint.pattern is not None:
                     return self._matches_element_constraint(value, element_path, element_constraint)
         return bool(values_at_path(value, resolved_path))
+
+    def _matches_profile_discriminator(self, value: dict[str, Any], path: str, slice_constraint: Any) -> bool:
+        targets = values_at_path(value, path) if path and path != "$this" else [value]
+        expected_profiles = set(slice_constraint.profiles)
+        for target in targets:
+            if not isinstance(target, dict):
+                continue
+            meta = target.get("meta", {})
+            declared = meta.get("profile", []) if isinstance(meta, dict) else []
+            if expected_profiles and any(profile in expected_profiles for profile in declared):
+                return True
+            target_type = target.get("resourceType")
+            for profile_url in expected_profiles:
+                loaded = self.profile_registry.get(profile_url)
+                if loaded is not None and loaded.resource_type == target_type:
+                    return True
+        return False
 
     def _matches_type_discriminator(self, value: dict[str, Any], path: str, slice_constraint: Any) -> bool:
         if not slice_constraint.type_code:
@@ -1150,7 +1324,17 @@ class Validator:
                     issues.append(ValidationIssue(Severity.ERROR, "profile.element.pattern", f"Profile pattern mismatch for {issue_path}", resource_type, resource_id, issue_path, profile_url, source="profile"))
                     break
         issues.extend(self._check_element_binding(values, constraint, resource_type, resource_id, issue_path, profile_url))
-        issues.extend(self._check_element_invariants(values, constraint, resource_type, resource_id, issue_path, profile_url))
+        issues.extend(
+            self._check_element_invariants(
+                values,
+                constraint,
+                resource_type,
+                resource_id,
+                issue_path,
+                profile_url,
+                resource,
+            )
+        )
         return issues
 
     def _validate_nested_element_constraint(self, resource: dict[str, Any], resource_type: str | None, resource_id: str | None, path: str, constraint: Any, issue_path: str, profile_url: str) -> list[ValidationIssue]:
@@ -1185,7 +1369,17 @@ class Validator:
                     issues.append(ValidationIssue(Severity.ERROR, "profile.element.pattern", f"Profile pattern mismatch for {issue_path}", resource_type, resource_id, issue_path, profile_url, source="profile"))
             issues.extend(self._check_element_binding(child_values, constraint, resource_type, resource_id, issue_path, profile_url))
         if parents:
-            issues.extend(self._check_element_invariants(all_child_values, constraint, resource_type, resource_id, issue_path, profile_url))
+            issues.extend(
+                self._check_element_invariants(
+                    all_child_values,
+                    constraint,
+                    resource_type,
+                    resource_id,
+                    issue_path,
+                    profile_url,
+                    resource,
+                )
+            )
         return issues
 
     def _check_element_binding(self, values: list[Any], constraint: Any, resource_type: str | None, resource_id: str | None, issue_path: str, profile_url: str) -> list[ValidationIssue]:
@@ -1193,9 +1387,9 @@ class Validator:
         if constraint.binding is None:
             return issues
         strength, value_set = constraint.binding
-        vs_key = value_set.split("|")[0].rsplit("/", 1)[-1]
+        vs_key = value_set
         for value in values:
-            codes = [value] if isinstance(value, str) else _codeable_concept_codes(value)
+            codes = [value] if isinstance(value, str) else _coded_value_codes(value)
             for code in codes:
                 contains = self.terminology.contains(vs_key, code)
                 if contains is False and strength == "required":
@@ -1204,7 +1398,16 @@ class Validator:
                     issues.append(ValidationIssue(Severity.WARNING, "profile.element.binding.extensible", f"Code {code!r} is not in extensible profile ValueSet {value_set}", resource_type, resource_id, issue_path, profile_url, source="profile"))
         return issues
 
-    def _check_element_invariants(self, element_values: list[Any], constraint: Any, resource_type: str | None, resource_id: str | None, issue_path: str, profile_url: str) -> list[ValidationIssue]:
+    def _check_element_invariants(
+        self,
+        element_values: list[Any],
+        constraint: Any,
+        resource_type: str | None,
+        resource_id: str | None,
+        issue_path: str,
+        profile_url: str,
+        root_resource: dict[str, Any],
+    ) -> list[ValidationIssue]:
         issues: list[ValidationIssue] = []
         for key, severity, expression in constraint.invariants:
             if key in _SKIP_INVARIANTS:
@@ -1213,13 +1416,14 @@ class Validator:
             if not contexts:
                 continue
             for context in contexts:
-                result = evaluate(context, expression) if isinstance(context, dict) else None
+                result = evaluate(context, expression, root_resource=root_resource)
                 if result is False:
                     issue_severity = Severity.ERROR if severity == "error" else Severity.WARNING
                     issues.append(ValidationIssue(issue_severity, f"profile.element.invariant.{key}", f"FHIRPath invariant failed: {expression}", resource_type, resource_id, issue_path, profile_url, source="fhirpath"))
                     break
                 if result is None:
-                    issues.append(ValidationIssue(Severity.WARNING, f"profile.element.invariant.unsupported.{key}", f"FHIRPath invariant is not supported by the lightweight evaluator: {expression}", resource_type, resource_id, issue_path, profile_url, source="fhirpath"))
+                    issue_severity = Severity.ERROR if severity == "error" else Severity.WARNING
+                    issues.append(ValidationIssue(issue_severity, f"profile.element.invariant.unsupported.{key}", f"FHIRPath invariant could not be evaluated: {expression}", resource_type, resource_id, issue_path, profile_url, source="fhirpath"))
                     break
         return issues
 
@@ -1237,6 +1441,119 @@ class Validator:
             else:
                 issues.append(ValidationIssue(Severity.ERROR, "contained.resource", "contained entries must be resources", resource.get("resourceType"), resource.get("id"), f"{resource.get('resourceType')}.contained[{idx}]", source="structure"))
         return issues
+
+    def _validate_narrative(self, resource: dict[str, Any]) -> list[ValidationIssue]:
+        text = resource.get("text")
+        if not isinstance(text, dict) or not isinstance(text.get("div"), str):
+            return []
+        narrative = text["div"]
+        resource_type = resource.get("resourceType")
+        resource_id = resource.get("id")
+        path = f"{resource_type}.text.div"
+        if "<!DOCTYPE" in narrative.upper() or "<!ENTITY" in narrative.upper():
+            return [ValidationIssue(Severity.ERROR, "narrative.xhtml.security", "Narrative XHTML must not contain DTD or entity declarations", resource_type, resource_id, path, source="xhtml")]
+        try:
+            from xml.etree import ElementTree
+
+            root = ElementTree.fromstring(narrative)
+        except (ValueError, ElementTree.ParseError) as exc:
+            return [ValidationIssue(Severity.ERROR, "narrative.xhtml.invalid", "Narrative div is not well-formed XHTML", resource_type, resource_id, path, diagnostics=str(exc), source="xhtml")]
+        namespace = "{http://www.w3.org/1999/xhtml}"
+        issues: list[ValidationIssue] = []
+        if root.tag != f"{namespace}div":
+            issues.append(ValidationIssue(Severity.ERROR, "narrative.xhtml.div", "Narrative must have a div root in the XHTML namespace", resource_type, resource_id, path, source="xhtml"))
+        forbidden_tags = {"script", "style", "iframe", "object", "form", "input", "button"}
+        visible_text = "".join(root.itertext()).strip()
+        if not visible_text and not any(_local_xml_name(element.tag) in {"img", "br", "hr"} for element in root.iter()):
+            issues.append(ValidationIssue(Severity.ERROR, "narrative.xhtml.empty", "Narrative XHTML must contain human-readable content", resource_type, resource_id, path, source="xhtml"))
+        for element in root.iter():
+            tag = _local_xml_name(element.tag)
+            if tag in forbidden_tags:
+                issues.append(ValidationIssue(Severity.ERROR, "narrative.xhtml.element", f"Narrative XHTML element <{tag}> is not allowed", resource_type, resource_id, path, source="xhtml"))
+            for attribute, value in element.attrib.items():
+                attribute_name = _local_xml_name(attribute).lower()
+                unsafe_style = attribute_name == "style" and any(
+                    token in value.strip().lower()
+                    for token in ("expression(", "javascript:", "data:text/html")
+                )
+                if attribute_name.startswith("on") or attribute_name == "srcdoc" or unsafe_style:
+                    issues.append(ValidationIssue(Severity.ERROR, "narrative.xhtml.attribute", f"Narrative XHTML attribute {attribute_name!r} is not allowed", resource_type, resource_id, path, source="xhtml"))
+                if attribute_name in {"href", "src"} and isinstance(value, str) and value.strip().lower().startswith(("javascript:", "data:text/html")):
+                    issues.append(ValidationIssue(Severity.ERROR, "narrative.xhtml.url", "Narrative XHTML contains an unsafe URL", resource_type, resource_id, path, source="xhtml"))
+        return issues
+
+    def _validate_questionnaire_response(
+        self,
+        response: dict[str, Any],
+        index: dict[str, dict[str, Any]],
+    ) -> list[ValidationIssue]:
+        canonical = response.get("questionnaire")
+        if not isinstance(canonical, str):
+            return []
+        questionnaire = index.get(canonical) or index.get(_reference_local_key(canonical))
+        if questionnaire is None and self.external_reference_resolver is not None:
+            absolute_allowed = not canonical.startswith(("http://", "https://")) or (
+                self._active_reference_origin is not None and _url_origin(canonical) == _url_origin(self._active_reference_origin)
+            )
+            if absolute_allowed and self._external_reference_count < self.max_external_references:
+                self._external_reference_count += 1
+                try:
+                    questionnaire = self.external_reference_resolver(canonical)
+                except Exception:
+                    questionnaire = None
+        if not isinstance(questionnaire, dict) or questionnaire.get("resourceType") != "Questionnaire":
+            return [ValidationIssue(Severity.ERROR, "questionnaire.unresolved", f"QuestionnaireResponse.questionnaire {canonical!r} could not be resolved", "QuestionnaireResponse", response.get("id"), "QuestionnaireResponse.questionnaire", source="questionnaire")]
+        issues: list[ValidationIssue] = []
+        self._validate_questionnaire_items(
+            questionnaire.get("item", []),
+            response.get("item", []),
+            "QuestionnaireResponse.item",
+            response.get("id"),
+            issues,
+        )
+        return issues
+
+    def _validate_questionnaire_items(
+        self,
+        questions: Any,
+        responses: Any,
+        path: str,
+        response_id: str | None,
+        issues: list[ValidationIssue],
+    ) -> None:
+        question_items = [item for item in questions if isinstance(item, dict)] if isinstance(questions, list) else []
+        response_items = [item for item in responses if isinstance(item, dict)] if isinstance(responses, list) else []
+        by_link: dict[str, list[dict[str, Any]]] = {}
+        for item in response_items:
+            link_id = item.get("linkId")
+            if isinstance(link_id, str):
+                by_link.setdefault(link_id, []).append(item)
+            else:
+                issues.append(ValidationIssue(Severity.ERROR, "questionnaire.link-id", "QuestionnaireResponse.item.linkId is required", "QuestionnaireResponse", response_id, path, source="questionnaire"))
+        known_links = {item.get("linkId") for item in question_items}
+        for link_id in by_link:
+            if link_id not in known_links:
+                issues.append(ValidationIssue(Severity.ERROR, "questionnaire.item.unknown", f"Response item linkId {link_id!r} is not present in the Questionnaire", "QuestionnaireResponse", response_id, path, source="questionnaire"))
+        for question in question_items:
+            link_id = question.get("linkId")
+            if not isinstance(link_id, str):
+                continue
+            matches = by_link.get(link_id, [])
+            item_path = f"{path}:{link_id}"
+            if question.get("required") is True and not matches:
+                issues.append(ValidationIssue(Severity.ERROR, "questionnaire.item.required", f"Required Questionnaire item {link_id!r} has no response", "QuestionnaireResponse", response_id, item_path, source="questionnaire"))
+            if question.get("repeats") is not True and len(matches) > 1:
+                issues.append(ValidationIssue(Severity.ERROR, "questionnaire.item.repeats", f"Questionnaire item {link_id!r} does not allow repeated responses", "QuestionnaireResponse", response_id, item_path, source="questionnaire"))
+            expected_fields = _questionnaire_answer_fields(question.get("type"))
+            for response_item in matches:
+                answers = response_item.get("answer", [])
+                if isinstance(answers, list) and expected_fields:
+                    for answer in answers:
+                        if isinstance(answer, dict) and not any(field in answer for field in expected_fields):
+                            issues.append(ValidationIssue(Severity.ERROR, "questionnaire.answer.type", f"Answer for Questionnaire item {link_id!r} has the wrong value type", "QuestionnaireResponse", response_id, f"{item_path}.answer", source="questionnaire"))
+                        if isinstance(answer, dict):
+                            self._validate_questionnaire_items(question.get("item", []), answer.get("item", []), f"{item_path}.answer.item", response_id, issues)
+                self._validate_questionnaire_items(question.get("item", []), response_item.get("item", []), f"{item_path}.item", response_id, issues)
 
     def _report(
         self,
@@ -1282,6 +1599,7 @@ class Validator:
             issues=issues,
             resources=self._resource_summaries(resources, issues),
             status=status,
+            backend={"name": self.backend, "version": __version__ if self.backend == "native" else None},
         )
         logger.debug(
             "validation report built",
@@ -1343,18 +1661,6 @@ class Validator:
     def _check_vital_signs_magic_codes(self, resource: dict[str, Any], resource_type: str) -> list[ValidationIssue]:
         if resource_type != "Observation":
             return []
-        category = resource.get("category")
-        if not isinstance(category, list):
-            return []
-        is_vital_signs = any(
-            isinstance(cat, dict) and any(
-                isinstance(c, dict) and c.get("system") == "http://terminology.hl7.org/CodeSystem/observation-category" and c.get("code") == "vital-signs"
-                for c in cat.get("coding", [])
-            )
-            for cat in category
-        )
-        if not is_vital_signs:
-            return []
         _VS_CODE_MAP = {
             "85354-9": "http://hl7.org/fhir/StructureDefinition/bp",
             "8310-5": "http://hl7.org/fhir/StructureDefinition/bodytemp",
@@ -1374,6 +1680,9 @@ class Validator:
         matched_profile: str | None = None
         for c in codings:
             if isinstance(c, dict) and isinstance(c.get("code"), str):
+                if c.get("system") == "http://snomed.info/sct" and c["code"] == "276885007":
+                    matched_profile = "http://hl7.org/fhir/StructureDefinition/bodytemp"
+                    break
                 p = _VS_CODE_MAP.get(c["code"])
                 if p:
                     matched_profile = p

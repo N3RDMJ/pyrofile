@@ -17,6 +17,56 @@ class Status(str, Enum):
     FAIL = "FAIL"
 
 
+class ApiScanStopReason(str, Enum):
+    INCOMPATIBLE_FHIR_VERSION = "incompatible-fhir-version"
+    INVALID_CAPABILITY_STATEMENT = "invalid-capability-statement"
+    NO_RESOURCE_TYPES = "no-resource-types"
+    MAX_PAGES = "max-pages"
+    MAX_RESOURCES = "max-resources"
+    HTTP_ERROR = "http-error"
+    INVALID_RESPONSE = "invalid-response"
+    PAGINATION_CYCLE = "pagination-cycle"
+    CROSS_ORIGIN_NEXT_LINK = "cross-origin-next-link"
+
+
+@dataclass(frozen=True)
+class RequestDiagnostic:
+    url: str
+    status_code: int | None
+    attempts: int
+    elapsed_seconds: float
+    error: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "url": self.url,
+            "statusCode": self.status_code,
+            "attempts": self.attempts,
+            "elapsedSeconds": self.elapsed_seconds,
+            "error": self.error,
+        }
+
+
+@dataclass(frozen=True)
+class ApiScanSummary:
+    complete: bool
+    pages_fetched: int
+    resources_fetched: int
+    stop_reason: ApiScanStopReason | None = None
+    resource_types: tuple[str, ...] = ()
+    requests: tuple[RequestDiagnostic, ...] = ()
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "complete": self.complete,
+            "pagesFetched": self.pages_fetched,
+            "resourcesFetched": self.resources_fetched,
+            "stopReason": self.stop_reason.value if self.stop_reason else None,
+            "resourceTypes": list(self.resource_types),
+            "requests": [request.to_dict() for request in self.requests],
+        }
+
+
 @dataclass(frozen=True)
 class ValidationIssue:
     severity: Severity
@@ -112,6 +162,8 @@ class ValidationReport:
     issues: list[ValidationIssue] = field(default_factory=list)
     resources: list[ResourceValidationSummary] = field(default_factory=list)
     status: Status = Status.PASS
+    api_scan: ApiScanSummary | None = None
+    backend: dict[str, Any] = field(default_factory=lambda: {"name": "native"})
 
     @property
     def errors(self) -> list[ValidationIssue]:
@@ -127,7 +179,7 @@ class ValidationReport:
 
     def to_dict(self) -> dict[str, Any]:
         resources = [resource.to_dict() for resource in self.resources]
-        return {
+        report = {
             "runId": self.run_id,
             "timestamp": self.timestamp,
             "validatorVersion": self.validator_version,
@@ -137,6 +189,7 @@ class ValidationReport:
             "configuredProfiles": self.configured_profiles,
             "configuredIGs": self.configured_igs,
             "terminology": self.terminology,
+            "backend": self.backend,
             "definitionSource": self.definition_source,
             "configSnapshot": self.config_snapshot,
             "inputs": self.input_hashes,
@@ -152,6 +205,9 @@ class ValidationReport:
             "resources": resources,
             "issues": [issue.to_dict() for issue in self.issues],
         }
+        if self.api_scan is not None:
+            report["apiScan"] = self.api_scan.to_dict()
+        return report
 
     def _summary(self, resources: list[dict[str, Any]]) -> dict[str, Any]:
         by_type: dict[str, int] = {}

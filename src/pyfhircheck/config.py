@@ -4,6 +4,7 @@ import json
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit, urlunsplit
 
 from pyfhircheck.exceptions import ConfigError
 
@@ -55,12 +56,52 @@ def _config_dict(data: dict[str, Any], *keys: str) -> dict[str, Any]:
     return {}
 
 
+def _config_float(data: dict[str, Any], *keys: str, default: float) -> float:
+    for key in keys:
+        value = data.get(key)
+        if isinstance(value, (int, float, str)):
+            try:
+                return float(value)
+            except ValueError:
+                return default
+    return default
+
+
+def _config_int(data: dict[str, Any], *keys: str, default: int) -> int:
+    for key in keys:
+        value = data.get(key)
+        if isinstance(value, (int, float, str)):
+            try:
+                return int(value)
+            except ValueError:
+                return default
+    return default
+
+
 @dataclass
 class TerminologyConfig:
     mode: str = "local"
     code_systems: dict[str, list[str]] = field(default_factory=dict)
     ignored_code_systems: list[str] = field(default_factory=list)
     ignored_value_sets: list[str] = field(default_factory=list)
+    endpoint: str | None = None
+    bearer_token_env: str | None = None
+    timeout_seconds: float = 10.0
+    retry_attempts: int = 2
+    max_response_bytes: int = 5 * 1024 * 1024
+    cache_dir: str = ".pyfhircheck/terminology-cache"
+    circuit_failure_threshold: int = 3
+    circuit_cooldown_seconds: float = 30.0
+
+    def endpoint_identity(self) -> str | None:
+        if not self.endpoint:
+            return None
+        parsed = urlsplit(self.endpoint)
+        hostname = parsed.hostname or ""
+        if ":" in hostname:
+            hostname = f"[{hostname}]"
+        netloc = f"{hostname}:{parsed.port}" if parsed.port else hostname
+        return urlunsplit((parsed.scheme.lower(), netloc, parsed.path.rstrip("/"), "", ""))
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -68,6 +109,14 @@ class TerminologyConfig:
             "codeSystems": self.code_systems,
             "ignoredCodeSystems": self.ignored_code_systems,
             "ignoredValueSets": self.ignored_value_sets,
+            "endpoint": self.endpoint_identity(),
+            "bearerTokenEnv": self.bearer_token_env,
+            "timeoutSeconds": self.timeout_seconds,
+            "retryAttempts": self.retry_attempts,
+            "maxResponseBytes": self.max_response_bytes,
+            "cacheDir": self.cache_dir,
+            "circuitFailureThreshold": self.circuit_failure_threshold,
+            "circuitCooldownSeconds": self.circuit_cooldown_seconds,
         }
 
 
@@ -87,6 +136,7 @@ class PackageConfig:
 
 @dataclass
 class ValidatorConfig:
+    backend: str = "native"
     fhir_version: str = "4.0.1"
     enabled_igs: list[str] = field(default_factory=list)
     packages: list[PackageConfig] = field(default_factory=list)
@@ -102,7 +152,11 @@ class ValidatorConfig:
     ci_failure_threshold: str = "error"
     custom_rules: dict[str, Any] = field(default_factory=dict)
     evidence_output_dir: str = "evidence"
-    server_validation_targets: list[str] = field(default_factory=list)
+    scan_resource_types: list[str] = field(default_factory=list)
+    hl7_tool_cache_dir: str | None = None
+    hl7_java_path: str = "java"
+    hl7_timeout_seconds: float = 120.0
+    hl7_max_output_bytes: int = 10 * 1024 * 1024
 
     @classmethod
     def load_dict(cls, data: dict[str, Any]) -> "ValidatorConfig":
@@ -131,9 +185,17 @@ class ValidatorConfig:
 
     @classmethod
     def _from_data(cls, data: dict[str, Any]) -> "ValidatorConfig":
+        legacy_scan_keys = {"serverValidationTargets", "server_validation_targets"} & data.keys()
+        if legacy_scan_keys:
+            legacy_key = sorted(legacy_scan_keys)[0]
+            raise ConfigError(
+                f"Legacy config key {legacy_key!r} is no longer supported; "
+                "rename it to 'scanResourceTypes'."
+            )
         terminology_raw = data.get("terminology", {})
         terminology = terminology_raw if isinstance(terminology_raw, dict) else {}
         return cls(
+            backend=_config_str(data, "backend", default="native"),
             fhir_version=_config_str(data, "fhirVersion", "fhir_version", default="4.0.1"),
             enabled_igs=_config_str_list(data, "enabledIGs", "enabled_igs"),
             packages=[
@@ -154,6 +216,14 @@ class ValidatorConfig:
                 code_systems=_config_str_dict(terminology, "codeSystems", "code_systems"),
                 ignored_code_systems=_config_str_list(terminology, "ignoredCodeSystems", "ignored_code_systems"),
                 ignored_value_sets=_config_str_list(terminology, "ignoredValueSets", "ignored_value_sets"),
+                endpoint=(_config_str(terminology, "endpoint", default="") or None),
+                bearer_token_env=(_config_str(terminology, "bearerTokenEnv", "bearer_token_env", default="") or None),
+                timeout_seconds=_config_float(terminology, "timeoutSeconds", "timeout_seconds", default=10.0),
+                retry_attempts=_config_int(terminology, "retryAttempts", "retry_attempts", default=2),
+                max_response_bytes=_config_int(terminology, "maxResponseBytes", "max_response_bytes", default=5 * 1024 * 1024),
+                cache_dir=_config_str(terminology, "cacheDir", "cache_dir", default=".pyfhircheck/terminology-cache"),
+                circuit_failure_threshold=_config_int(terminology, "circuitFailureThreshold", "circuit_failure_threshold", default=3),
+                circuit_cooldown_seconds=_config_float(terminology, "circuitCooldownSeconds", "circuit_cooldown_seconds", default=30.0),
             ),
             profiles=_config_profiles(data),
             error_on_unknown_profile=bool(data.get("errorOnUnknownProfile", data.get("error_on_unknown_profile", True))),
@@ -167,17 +237,43 @@ class ValidatorConfig:
             ci_failure_threshold=_config_str(data, "ciFailureThreshold", "ci_failure_threshold", default="error"),
             custom_rules=_config_dict(data, "customRules", "custom_rules"),
             evidence_output_dir=_config_str(data, "evidenceOutputDir", "evidence_output_dir", default="evidence"),
-            server_validation_targets=_config_str_list(data, "serverValidationTargets", "server_validation_targets"),
+            scan_resource_types=_config_str_list(data, "scanResourceTypes", "scan_resource_types"),
+            hl7_tool_cache_dir=(
+                _config_str(data, "hl7ToolCacheDir", "hl7_tool_cache_dir", default="") or None
+            ),
+            hl7_java_path=_config_str(data, "hl7JavaPath", "hl7_java_path", default="java"),
+            hl7_timeout_seconds=_config_float(data, "hl7TimeoutSeconds", "hl7_timeout_seconds", default=120.0),
+            hl7_max_output_bytes=_config_int(data, "hl7MaxOutputBytes", "hl7_max_output_bytes", default=10 * 1024 * 1024),
         )
 
     def validate(self) -> list[str]:
         errors: list[str] = []
+        if self.backend not in {"native", "hl7"}:
+            errors.append("backend must be one of: native, hl7.")
         if self.fhir_version not in {"4.0.1", "R4"}:
             errors.append("Only FHIR R4/4.0.1 is supported by this validator version.")
         if self.terminology.mode not in {"off", "local", "strict"}:
             errors.append("terminology.mode must be one of: off, local, strict.")
+        if self.terminology.endpoint:
+            parsed_endpoint = urlsplit(self.terminology.endpoint)
+            if parsed_endpoint.scheme not in {"http", "https"} or not parsed_endpoint.hostname:
+                errors.append("terminology.endpoint must be an absolute HTTP or HTTPS URL.")
+            if parsed_endpoint.username or parsed_endpoint.password:
+                errors.append("terminology.endpoint must not contain credentials.")
+        if self.terminology.timeout_seconds <= 0:
+            errors.append("terminology.timeoutSeconds must be greater than zero.")
+        if self.terminology.retry_attempts <= 0:
+            errors.append("terminology.retryAttempts must be greater than zero.")
+        if self.terminology.max_response_bytes <= 0:
+            errors.append("terminology.maxResponseBytes must be greater than zero.")
+        if self.terminology.circuit_failure_threshold <= 0:
+            errors.append("terminology.circuitFailureThreshold must be greater than zero.")
         if self.ci_failure_threshold not in {"warning", "error"}:
             errors.append("ciFailureThreshold must be 'warning' or 'error'.")
+        if self.hl7_timeout_seconds <= 0:
+            errors.append("hl7TimeoutSeconds must be greater than zero.")
+        if self.hl7_max_output_bytes <= 0:
+            errors.append("hl7MaxOutputBytes must be greater than zero.")
         for package in self.packages:
             if not package.name:
                 errors.append("packages entries require name.")
@@ -190,6 +286,7 @@ class ValidatorConfig:
 
     def to_dict(self) -> dict[str, Any]:
         return {
+            "backend": self.backend,
             "fhirVersion": self.fhir_version,
             "enabledIGs": self.enabled_igs,
             "packages": [package.to_dict() for package in self.packages],
@@ -204,5 +301,9 @@ class ValidatorConfig:
             "ciFailureThreshold": self.ci_failure_threshold,
             "customRules": self.custom_rules,
             "evidenceOutputDir": self.evidence_output_dir,
-            "serverValidationTargets": self.server_validation_targets,
+            "scanResourceTypes": self.scan_resource_types,
+            "hl7ToolCacheDir": self.hl7_tool_cache_dir,
+            "hl7JavaPath": self.hl7_java_path,
+            "hl7TimeoutSeconds": self.hl7_timeout_seconds,
+            "hl7MaxOutputBytes": self.hl7_max_output_bytes,
         }

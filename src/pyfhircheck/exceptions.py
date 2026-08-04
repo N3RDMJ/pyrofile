@@ -19,3 +19,7 @@ class EvidenceError(PyFhircheckError):
 
 class ConformanceError(PyFhircheckError, ValueError):
     """Conformance test case could not be loaded or executed."""
+
+
+class BackendError(PyFhircheckError):
+    """An explicitly selected validation backend is unavailable or failed."""

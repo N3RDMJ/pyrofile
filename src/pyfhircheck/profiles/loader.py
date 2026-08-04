@@ -29,11 +29,13 @@ class SliceConstraint:
     type_code: str | None = None
     pattern: Any | None = None
     fixed: Any | None = None
+    profiles: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
 class ProfileConstraint:
     url: str
+    version: str | None
     resource_type: str
     required: tuple[str, ...] = ()
     cardinality: dict[str, tuple[int, str]] | None = None
@@ -68,6 +70,7 @@ class ProfileRegistry:
         self.add(
             ProfileConstraint(
                 url="http://example.org/fhir/StructureDefinition/patient-with-identifier",
+                version=None,
                 resource_type="Patient",
                 required=("identifier",),
             )
@@ -75,6 +78,8 @@ class ProfileRegistry:
 
     def add(self, profile: ProfileConstraint) -> None:
         self._profiles[profile.url] = profile
+        if profile.version:
+            self._profiles[f"{profile.url}|{profile.version}"] = profile
 
     def load_paths(self, paths: list[str]) -> None:
         self._load_many(list(iter_structure_definitions(paths)))
@@ -91,6 +96,7 @@ class ProfileRegistry:
     def _load_structure_definition(self, data: dict[str, Any], elements: list[dict[str, Any]] | None = None) -> None:
         url = data.get("url")
         resource_type = data.get("type")
+        version = data.get("version") if isinstance(data.get("version"), str) else None
         if not isinstance(url, str) or not isinstance(resource_type, str):
             return
         if resource_type == "Extension":
@@ -119,17 +125,37 @@ class ProfileRegistry:
             if "." not in path:
                 continue
             field = path.split(".", 1)[1]
-            normalized_field, slice_name, slice_child = _parse_slice_path(field, element)
+            declared_slice_name = element.get("sliceName")
+            inherited_slice_path = next(
+                (
+                    sliced_path
+                    for sliced_path in sorted(current_slice_context, key=len, reverse=True)
+                    if isinstance(declared_slice_name, str)
+                    and current_slice_context[sliced_path] == declared_slice_name
+                    and field.startswith(f"{sliced_path}.")
+                ),
+                None,
+            )
+            normalized_field: str
+            slice_name: str | None
+            slice_child: str | None
+            if inherited_slice_path is not None:
+                normalized_field = inherited_slice_path
+                slice_name = declared_slice_name
+                slice_child = field[len(inherited_slice_path) + 1 :]
+            else:
+                normalized_field, slice_name, slice_child = _parse_slice_path(field, element)
             if slice_name is not None and slice_child is None:
                 current_slice_context[normalized_field] = slice_name
             elif slice_name is None and "." not in normalized_field:
                 current_slice_context.pop(normalized_field, None)
             elif slice_name is None and "." in normalized_field:
-                parent_field = normalized_field.split(".")[0]
-                if parent_field in current_slice_context:
-                    slice_name = current_slice_context[parent_field]
-                    slice_child = ".".join(normalized_field.split(".")[1:])
-                    normalized_field = parent_field
+                for sliced_path in sorted(current_slice_context, key=len, reverse=True):
+                    if normalized_field.startswith(f"{sliced_path}."):
+                        slice_name = current_slice_context[sliced_path]
+                        slice_child = normalized_field[len(sliced_path) + 1 :]
+                        normalized_field = sliced_path
+                        break
             slicing = element.get("slicing")
             if isinstance(slicing, dict):
                 discriminators = _parse_discriminators(slicing)
@@ -180,6 +206,7 @@ class ProfileRegistry:
                         "type_code": None,
                         "pattern": None,
                         "fixed": None,
+                        "profiles": (),
                     },
                 )
                 if slice_child is None:
@@ -194,6 +221,9 @@ class ProfileRegistry:
                         tc = type_entries[0]
                         if isinstance(tc, dict) and isinstance(tc.get("code"), str):
                             slice_data["type_code"] = tc["code"]
+                            profiles = tc.get("profile", [])
+                            if isinstance(profiles, list):
+                                slice_data["profiles"] = tuple(item for item in profiles if isinstance(item, str))
                 else:
                     slice_data["elements"][slice_child] = element_constraint
                     if slice_child == "resource" and slice_data["type_code"] is None:
@@ -226,12 +256,14 @@ class ProfileRegistry:
                 type_code=value.get("type_code"),
                 pattern=value.get("pattern"),
                 fixed=value.get("fixed"),
+                profiles=value.get("profiles", ()),
             )
             for key, value in slice_constraints.items()
         }
         self.add(
             ProfileConstraint(
                 url=url,
+                version=version,
                 resource_type=resource_type,
                 required=tuple(required),
                 cardinality=cardinality,
@@ -304,10 +336,12 @@ class ProfileRegistry:
 
 def _parse_slice_path(field: str, element: dict[str, Any]) -> tuple[str, str | None, str | None]:
     slice_name = element.get("sliceName")
+    if isinstance(slice_name, str):
+        return field, slice_name, None
     parts = field.split(".")
     normalized: list[str] = []
     child_parts: list[str] = []
-    found_slice: str | None = slice_name if isinstance(slice_name, str) else None
+    found_slice: str | None = None
     for index, part in enumerate(parts):
         if ":" in part:
             base, parsed_slice = part.split(":", 1)
@@ -316,9 +350,6 @@ def _parse_slice_path(field: str, element: dict[str, Any]) -> tuple[str, str | N
             child_parts = parts[index + 1 :]
             break
         normalized.append(part)
-    if found_slice is not None and not child_parts and len(parts) > 1 and ":" not in field:
-        normalized = [parts[0]]
-        child_parts = parts[1:]
     return ".".join(normalized), found_slice, ".".join(child_parts) if child_parts else None
 
 

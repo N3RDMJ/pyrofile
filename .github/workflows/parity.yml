@@ -1,0 +1,44 @@
+name: HL7 parity matrix
+
+on:
+  workflow_dispatch:
+    inputs:
+      fhir_test_cases_ref:
+        description: FHIR/fhir-test-cases ref
+        required: true
+        default: master
+
+jobs:
+  matrix:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Checkout official test cases
+        uses: actions/checkout@v4
+        with:
+          repository: FHIR/fhir-test-cases
+          ref: ${{ inputs.fhir_test_cases_ref }}
+          path: .parity/fhir-test-cases
+
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - run: uv sync --frozen
+
+      - name: Generate full evaluated/skipped coverage matrix
+        run: >-
+          uv run pyfhircheck parity-matrix .parity/fhir-test-cases
+          --report-output parity-report.json
+          --json-output parity-matrix.json
+          --markdown-output parity-matrix.md
+
+      - name: Upload parity evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: hl7-parity-matrix
+          path: |
+            parity-report.json
+            parity-matrix.json
+            parity-matrix.md

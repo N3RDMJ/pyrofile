@@ -1,0 +1,41 @@
+{
+  "schemaVersion": "1",
+  "name": "ISiK 3 Basismodul read-only",
+  "description": "Read-only ISiK Basismodul checks. Required identifiers are explicit inputs; absent data is SKIP.",
+  "packageDependencies": [
+    "de.gematik.isik-basismodul@3.0.4",
+    "hl7.fhir.r4.core@4.0.1"
+  ],
+  "requiredInputs": ["patientIdentifierSystem", "patientIdentifierValue"],
+  "scenarios": [
+    {
+      "id": "metadata",
+      "request": {"method": "GET", "path": "/metadata"},
+      "assertions": [{"type": "status", "expected": 200}, {"type": "resource-type", "expected": "CapabilityStatement"}]
+    },
+    {
+      "id": "patient-by-identifier",
+      "name": "Find ISiK patient by supplied identifier",
+      "request": {"method": "GET", "path": "/Patient", "query": {"identifier": "{patientIdentifierSystem}|{patientIdentifierValue}"}},
+      "assertions": [
+        {"type": "status", "expected": 200},
+        {"type": "resource-type", "expected": "Bundle"},
+        {"type": "returned-identifier", "expected": "{patientIdentifierSystem}|{patientIdentifierValue}"}
+      ],
+      "extract": [{"name": "patientId", "expression": "entry.resource.id", "required": true}]
+    },
+    {
+      "id": "patient-read",
+      "name": "Read ISiK patient",
+      "prerequisites": ["patient-by-identifier"],
+      "request": {"method": "GET", "path": "/Patient/{patientId}"},
+      "assertions": [
+        {"type": "status", "expected": 200},
+        {"type": "resource-type", "expected": "Patient"},
+        {"type": "resource-profile", "expected": "https://gematik.de/fhir/isik/StructureDefinition/ISiKPatient"}
+      ],
+      "validateResponse": true,
+      "profiles": ["https://gematik.de/fhir/isik/StructureDefinition/ISiKPatient"]
+    }
+  ]
+}

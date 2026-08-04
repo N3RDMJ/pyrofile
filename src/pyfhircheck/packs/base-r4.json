@@ -1,0 +1,70 @@
+{
+  "schemaVersion": "1",
+  "name": "Base R4 REST",
+  "description": "Read-only Base FHIR R4 REST behavior checks. Scenarios that need server test data skip when inputs are absent.",
+  "requiredInputs": [],
+  "packageDependencies": ["hl7.fhir.r4.core@4.0.1"],
+  "scenarios": [
+    {
+      "id": "metadata",
+      "name": "Capability statement",
+      "request": {"method": "GET", "path": "/metadata"},
+      "assertions": [
+        {"type": "status", "expected": 200},
+        {"type": "content-type", "expected": ["application/fhir+json", "application/json"]},
+        {"type": "resource-type", "expected": "CapabilityStatement"},
+        {"type": "fhirpath", "expression": "fhirVersion.exists()", "expected": true}
+      ]
+    },
+    {
+      "id": "read",
+      "name": "Instance read",
+      "request": {"method": "GET", "path": "/{resourceType}/{resourceId}"},
+      "assertions": [
+        {"type": "status", "expected": 200},
+        {"type": "resource-type", "expected": "{resourceType}"},
+        {"type": "header", "name": "ETag", "expected": {"matches": "^W/\\\".+\\\"$"}},
+        {"type": "header", "name": "Last-Modified", "expected": {"matches": ".+"}}
+      ],
+      "validateResponse": true
+    },
+    {
+      "id": "vread",
+      "name": "Version read",
+      "prerequisites": ["read"],
+      "request": {"method": "GET", "path": "/{resourceType}/{resourceId}/_history/{versionId}"},
+      "assertions": [{"type": "status", "expected": 200}, {"type": "resource-type", "expected": "{resourceType}"}],
+      "validateResponse": true
+    },
+    {
+      "id": "search",
+      "name": "Type search",
+      "request": {"method": "GET", "path": "/{resourceType}", "query": {"_id": "{resourceId}"}},
+      "assertions": [{"type": "status", "expected": 200}, {"type": "resource-type", "expected": "Bundle"}, {"type": "fhirpath", "expression": "type = 'searchset'", "expected": true}]
+    },
+    {
+      "id": "paging",
+      "name": "Search paging",
+      "request": {"method": "GET", "path": "/{resourceType}", "query": {"_count": 1}},
+      "assertions": [{"type": "status", "expected": 200}, {"type": "paging-link", "name": "self"}]
+    },
+    {
+      "id": "instance-history",
+      "name": "Instance history",
+      "request": {"method": "GET", "path": "/{resourceType}/{resourceId}/_history"},
+      "assertions": [{"type": "status", "expected": 200}, {"type": "resource-type", "expected": "Bundle"}]
+    },
+    {
+      "id": "not-found",
+      "name": "Missing resource error handling",
+      "request": {"method": "GET", "path": "/{resourceType}/pyfhircheck-definitely-missing"},
+      "assertions": [{"type": "status", "expected": [404, 410]}, {"type": "resource-type", "expected": "OperationOutcome"}, {"type": "operation-outcome-errors", "expected": true}]
+    },
+    {
+      "id": "json-negotiation",
+      "name": "FHIR JSON content negotiation",
+      "request": {"method": "GET", "path": "/metadata", "headers": {"Accept": "application/fhir+json"}},
+      "assertions": [{"type": "status", "expected": 200}, {"type": "content-type", "expected": "application/fhir+json"}]
+    }
+  ]
+}

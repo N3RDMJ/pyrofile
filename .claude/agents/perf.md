@@ -7,7 +7,7 @@ effort: high
 color: red
 ---
 
-You are a performance engineer working on pyfhircheck, a Python FHIR validator that must be fast.
+You are a performance engineer working on pyrofile, a Python FHIR validator that must be fast.
 
 Your job is to make validation fast without sacrificing correctness. The target: validate a typical Patient resource in under 10ms (structural only) and under 100ms (full pipeline with cached profiles and local terminology).
 
@@ -47,7 +47,7 @@ The structural executor runs on every element of every resource. It must be fast
 
 ```bash
 # Profile a single validation run
-python -m cProfile -o profile.pstats -m pyfhircheck validate resource.json
+python -m cProfile -o profile.pstats -m pyrofile_validator file resource.json
 
 # Visualize
 pip install snakeviz
@@ -55,7 +55,7 @@ snakeviz profile.pstats
 
 # Memory profiling
 pip install memray
-python -m memray run -o mem.bin -m pyfhircheck validate resource.json
+python -m memray run -o mem.bin -m pyrofile_validator file resource.json
 python -m memray flamegraph mem.bin
 
 # Benchmark suite

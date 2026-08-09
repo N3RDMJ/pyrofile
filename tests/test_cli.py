@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from pyfhircheck.cli import main
+from pyrofile_validator.cli import main
 
 
 def test_cli_exit_codes_and_json_report(tmp_path: Path) -> None:
@@ -34,7 +34,7 @@ def test_cli_folder_and_validate_config(tmp_path: Path) -> None:
     folder = tmp_path / "resources"
     folder.mkdir()
     (folder / "patient.json").write_text(json.dumps({"resourceType": "Patient", "id": "p1", "gender": "female"}), encoding="utf-8")
-    config = tmp_path / "pyfhircheck.json"
+    config = tmp_path / "pyrofile.json"
     config.write_text(json.dumps({"fhirVersion": "4.0.1", "evidenceOutputDir": str(tmp_path / "evidence")}), encoding="utf-8")
     assert main(["validate-config", "-c", str(config)]) == 0
     assert main(["folder", str(folder), "-c", str(config)]) == 0
@@ -59,7 +59,7 @@ def test_cli_package_fetch(tmp_path: Path) -> None:
     )
     with tarfile.open(package, "w:gz") as archive:
         archive.add(resource, arcname="package/StructureDefinition-FetchTest.json")
-    config = tmp_path / "pyfhircheck.json"
+    config = tmp_path / "pyrofile.json"
     config.write_text(
         json.dumps(
             {
@@ -76,13 +76,13 @@ def test_cli_package_fetch(tmp_path: Path) -> None:
 def test_cli_agent_output_is_machine_readable(tmp_path: Path, capsys) -> None:
     invalid = tmp_path / "invalid.json"
     invalid.write_text(json.dumps({"resourceType": "Patient", "id": "bad id", "gender": "bad"}), encoding="utf-8")
-    config = tmp_path / "pyfhircheck.json"
+    config = tmp_path / "pyrofile.json"
     config.write_text(json.dumps({"evidenceOutputDir": str(tmp_path / "evidence")}), encoding="utf-8")
 
     assert main(["file", str(invalid), "-c", str(config), "--agent-output", "--max-issues", "1"]) == 1
 
     output = json.loads(capsys.readouterr().out)
-    assert output["schemaVersion"] == "pyfhircheck.agent-output.v1"
+    assert output["schemaVersion"] == "pyrofile.agent-output.v1"
     assert output["status"] == "FAIL"
     assert output["truncated"] is True
     assert len(output["topIssues"]) == 1
@@ -98,7 +98,7 @@ def test_cli_changed_from_validates_only_changed_files(tmp_path: Path) -> None:
     second = folder / "b.json"
     first.write_text(json.dumps({"resourceType": "Patient", "id": "a", "gender": "female"}), encoding="utf-8")
     second.write_text(json.dumps({"resourceType": "Patient", "id": "b", "gender": "female"}), encoding="utf-8")
-    config = tmp_path / "pyfhircheck.json"
+    config = tmp_path / "pyrofile.json"
     config.write_text(json.dumps({"evidenceOutputDir": str(tmp_path / "evidence")}), encoding="utf-8")
 
     assert main(["folder", str(folder), "-c", str(config)]) == 0
@@ -131,7 +131,7 @@ def test_cli_changed_from_uses_unchanged_files_for_reference_context(tmp_path: P
         ),
         encoding="utf-8",
     )
-    config = tmp_path / "pyfhircheck.json"
+    config = tmp_path / "pyrofile.json"
     config.write_text(json.dumps({"evidenceOutputDir": str(tmp_path / "evidence")}), encoding="utf-8")
 
     assert main(["folder", str(folder), "-c", str(config)]) == 0

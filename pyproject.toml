@@ -3,12 +3,12 @@ requires = ["setuptools>=77", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "pyfhircheck"
+name = "pyrofile-validator"
 dynamic = ["version"]
-description = "Python FHIR R4 conformance validator with evidence and drift detection"
+description = "FHIR R4 validation built for Python pipelines, with evidence and drift detection"
 readme = "README.md"
 requires-python = ">=3.11"
-authors = [{ name = "pyfhircheck contributors" }]
+authors = [{ name = "Pyrofile contributors" }]
 license = "MIT"
 license-files = ["LICENSE"]
 keywords = ["fhir", "healthcare", "validation", "conformance", "hl7"]
@@ -38,12 +38,12 @@ dev = ["build>=1.2", "mypy>=1.8", "pytest>=8", "ruff>=0.12"]
 default-groups = ["dev"]
 
 [project.urls]
-Homepage = "https://github.com/N3RDMJ/pyfhircheck"
-Repository = "https://github.com/N3RDMJ/pyfhircheck"
-Issues = "https://github.com/N3RDMJ/pyfhircheck/issues"
+Homepage = "https://github.com/N3RDMJ/pyrofile"
+Repository = "https://github.com/N3RDMJ/pyrofile"
+Issues = "https://github.com/N3RDMJ/pyrofile/issues"
 
 [project.scripts]
-pyfhircheck = "pyfhircheck.cli:main"
+pyrofile = "pyrofile_validator.cli:main"
 
 [tool.setuptools]
 package-dir = { "" = "src" }
@@ -53,10 +53,10 @@ zip-safe = false
 where = ["src"]
 
 [tool.setuptools.package-data]
-pyfhircheck = ["py.typed", "packs/*.json", "packs/schema/*.json", "backend/*.sha256"]
+pyrofile_validator = ["py.typed", "packs/*.json", "packs/schema/*.json", "backend/*.sha256"]
 
 [tool.setuptools.dynamic]
-version = { attr = "pyfhircheck.__version__" }
+version = { attr = "pyrofile_validator.__version__" }
 
 [tool.mypy]
 python_version = "3.11"

@@ -9,8 +9,8 @@ from typing import Any
 
 import pytest
 
-from pyfhircheck import ApiScanOptions, ConfigError, Validator, scan_api
-from pyfhircheck.config import ValidatorConfig
+from pyrofile_validator import ApiScanOptions, ConfigError, Validator, scan_api
+from pyrofile_validator.config import ValidatorConfig
 
 
 @contextmanager

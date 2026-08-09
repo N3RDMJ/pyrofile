@@ -3,8 +3,8 @@ from __future__ import annotations
 import json
 import logging
 
-from pyfhircheck.observability import bind_context, configure_logging, log_operation, set_correlation_id
-from pyfhircheck.observability.logging import JsonLogFormatter
+from pyrofile_validator.observability import bind_context, configure_logging, log_operation, set_correlation_id
+from pyrofile_validator.observability.logging import JsonLogFormatter
 
 
 def test_json_formatter_includes_context_fields() -> None:
@@ -12,7 +12,7 @@ def test_json_formatter_includes_context_fields() -> None:
     set_correlation_id("run-test-123")
     bind_context(command="file", input_source="/tmp/patient.json")
     record = logging.LogRecord(
-        name="pyfhircheck.test",
+        name="pyrofile.test",
         level=logging.INFO,
         pathname=__file__,
         lineno=1,
@@ -36,13 +36,13 @@ def test_log_operation_emits_start_and_complete() -> None:
             records.append(record)
 
     configure_logging(level="INFO", log_format="json", force=True)
-    root = logging.getLogger("pyfhircheck")
+    root = logging.getLogger("pyrofile")
     root.handlers.clear()
     capture = _CaptureHandler()
     root.addHandler(capture)
     root.setLevel(logging.INFO)
     with log_operation("validate", command="file"):
         pass
-    messages = [record.getMessage() for record in records if record.name == "pyfhircheck.operation"]
+    messages = [record.getMessage() for record in records if record.name == "pyrofile.operation"]
     assert "validate started" in messages
     assert "validate completed" in messages

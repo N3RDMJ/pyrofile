@@ -1,15 +1,15 @@
-# pyfhircheck
+# Pyrofile
 
 [![Python 3.11+](https://img.shields.io/badge/python-3.11+-blue.svg)](https://www.python.org/downloads/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-**Python FHIR R4 validator with evidence, drift detection, and CI-friendly output.**
+**FHIR validation built for Python pipelines.**
 
-Validate FHIR JSON resources, Bundles, folders, or live server search results. pyfhircheck goes beyond JSON schema checks: it enforces structure, profiles, terminology, references, Bundle rules, and FHIRPath invariants, then writes reproducible evidence you can compare across runs.
+Validate FHIR R4 JSON resources, Bundles, folders, or live server search results. Pyrofile goes beyond JSON schema checks: it enforces structure, profiles, terminology, references, Bundle rules, and FHIRPath invariants, then writes reproducible evidence you can compare across runs.
 
 The current official [HL7 fhir-test-cases](https://github.com/FHIR/fhir-test-cases) matrix run evaluates 165 supported R4 JSON cases: 152 have the same pass/fail result as the reference validator (92.1%), including **61/61 profile-module cases**. These are selected-case agreement metrics, not a claim of complete validator parity. Validation evidence output inspired by [MedVertical Records](https://github.com/medvertical).
 
-## Why pyfhircheck
+## Why Pyrofile
 
 | | |
 |---|---|
@@ -20,7 +20,7 @@ The current official [HL7 fhir-test-cases](https://github.com/FHIR/fhir-test-cas
 | **Automation-ready** | Machine-readable `--agent-output`, rule catalog, and structured logs to stderr |
 
 > [!NOTE]
-> pyfhircheck is a working validator with real validation depth covering structure, profiles, terminology, extensions, references, and Bundle semantics. See [HL7 parity](#hl7-parity) for current coverage and [Current limitations](#current-limitations) for known gaps.
+> Pyrofile is a working validator with real validation depth covering structure, profiles, terminology, extensions, references, and Bundle semantics. See [HL7 parity](#hl7-parity) for current coverage and [Current limitations](#current-limitations) for known gaps.
 
 ## Features
 
@@ -62,27 +62,43 @@ The current official [HL7 fhir-test-cases](https://github.com/FHIR/fhir-test-cas
 
 **Requirements:** Python 3.11+
 
-Install a published release from PyPI:
+After the first release under the new name, install Pyrofile from PyPI:
 
 ```bash
-pip install pyfhircheck
+pip install pyrofile-validator
 ```
 
-Until the first PyPI release is published, install the current version directly from GitHub:
+Until that release is published, install the current version directly from GitHub:
 
 ```bash
-pip install "pyfhircheck @ git+https://github.com/N3RDMJ/pyfhircheck.git"
+pip install "pyrofile-validator @ git+https://github.com/N3RDMJ/pyrofile.git"
 ```
 
 For development, clone the repository and use [uv](https://docs.astral.sh/uv/):
 
 ```bash
-git clone https://github.com/N3RDMJ/pyfhircheck.git
-cd pyfhircheck
+git clone https://github.com/N3RDMJ/pyrofile.git
+cd pyrofile
 uv sync
 ```
 
-This creates `.venv`, installs locked dependencies from `uv.lock`, and installs pyfhircheck in editable mode with dev tools (pytest, mypy, build).
+This creates `.venv`, installs locked dependencies from `uv.lock`, and installs Pyrofile in editable mode with dev tools (pytest, mypy, build).
+
+### Migrating from pyfhircheck
+
+Version 0.3.0 adopts the Pyrofile name across every public integration surface:
+
+| Before | Now |
+|---|---|
+| Distribution: `pyfhircheck` | `pyrofile-validator` |
+| CLI: `pyfhircheck` | `pyrofile` |
+| Python imports: `pyfhircheck.*` | `pyrofile_validator.*` |
+| Environment variables: `PYFHIRCHECK_*` | `PYROFILE_*` |
+| Cache directory: `.pyfhircheck/` | `.pyrofile/` |
+| Evidence schemas: `pyfhircheck.*` | `pyrofile.*` |
+| Configuration example: `examples/pyfhircheck.json` | `examples/pyrofile.json` |
+
+This is an intentional breaking rename; update imports, commands, environment variables, and cached paths together.
 
 > [!TIP]
 > Without uv, use `pip install -e ".[dev]"` — the project stays compatible with standard PEP 517 tooling.
@@ -98,13 +114,13 @@ uv run python -m build
 
 ```bash
 # Validate a resource
-pyfhircheck file examples/valid-patient.json
+pyrofile file examples/valid-patient.json
 
 # Validate with config (profiles, terminology, custom rules)
-pyfhircheck file examples/valid-patient.json -c examples/pyfhircheck.json
+pyrofile file examples/valid-patient.json -c examples/pyrofile.json
 
 # Fail CI on validation errors with structured outputs
-pyfhircheck folder path/to/resources -c pyfhircheck.json \
+pyrofile folder path/to/resources -c pyrofile.json \
   --json-output report.json \
   --ci-summary-output ci-summary.txt
 ```
@@ -152,13 +168,13 @@ pyfhircheck folder path/to/resources -c pyfhircheck.json \
 **Examples**
 
 ```bash
-pyfhircheck file examples/invalid-patient.json --json-output report.json
-pyfhircheck bundle examples/bundle.json -c examples/pyfhircheck.json
-pyfhircheck scan https://hapi.fhir.org/baseR4 -c examples/pyfhircheck.json
-pyfhircheck package-fetch -c examples/pyfhircheck.json
-pyfhircheck conformance examples/conformance
-pyfhircheck compare evidence/run-a evidence/run-b --fail-on-new-errors
-pyfhircheck explain datatype.invalid --json
+pyrofile file examples/invalid-patient.json --json-output report.json
+pyrofile bundle examples/bundle.json -c examples/pyrofile.json
+pyrofile scan https://hapi.fhir.org/baseR4 -c examples/pyrofile.json
+pyrofile package-fetch -c examples/pyrofile.json
+pyrofile conformance examples/conformance
+pyrofile compare evidence/run-a evidence/run-b --fail-on-new-errors
+pyrofile explain datatype.invalid --json
 ```
 
 ## Python library
@@ -168,7 +184,7 @@ Validate resources returned by a live FHIR R4 API with bounded pagination, retry
 ```python
 import os
 
-from pyfhircheck import ApiScanOptions, scan_api
+from pyrofile_validator import ApiScanOptions, scan_api
 
 report = scan_api(
     "https://example.org/fhir",
@@ -189,12 +205,12 @@ for issue in report.errors:
     print(issue.code, issue.path, issue.message)
 ```
 
-When `resource_types` is omitted, pyfhircheck discovers the server's advertised resource types from `/metadata`. It accepts FHIR R4 servers, follows same-origin `Bundle.link[relation=next]` URLs, retries transient HTTP failures, and records redacted request diagnostics in `report.api_scan`. `complete` means only that configured searches were fully covered; it never asserts server conformance.
+When `resource_types` is omitted, pyrofile discovers the server's advertised resource types from `/metadata`. It accepts FHIR R4 servers, follows same-origin `Bundle.link[relation=next]` URLs, retries transient HTTP failures, and records redacted request diagnostics in `report.api_scan`. `complete` means only that configured searches were fully covered; it never asserts server conformance.
 
 Run explicit API scenarios with typed builders or a versioned JSON pack:
 
 ```python
-from pyfhircheck import ApiTestOptions, load_builtin_api_test_plan, run_api_tests
+from pyrofile_validator import ApiTestOptions, load_builtin_api_test_plan, run_api_tests
 
 api_report = run_api_tests(
     "https://example.org/fhir",
@@ -211,10 +227,10 @@ Built-in packs are `base-r4` and read-only `isik3-basismodul`. Missing identifie
 Validate an in-memory resource with the lower-level validator:
 
 ```python
-from pyfhircheck import Validator, ValidationReport
-from pyfhircheck.config import ValidatorConfig
+from pyrofile_validator import Validator, ValidationReport
+from pyrofile_validator.config import ValidatorConfig
 
-config = ValidatorConfig.load("pyfhircheck.json")
+config = ValidatorConfig.load("pyrofile.json")
 validator = Validator(config)
 
 patient = {
@@ -233,7 +249,7 @@ Public exports also include `ApiScanSummary`, `ApiScanStopReason`, `RequestDiagn
 
 ## Configuration
 
-See [examples/pyfhircheck.json](examples/pyfhircheck.json) for a working config.
+See [examples/pyrofile.json](examples/pyrofile.json) for a working config.
 
 | Field | Purpose |
 |-------|---------|
@@ -275,7 +291,7 @@ evidence/<run-id>/
 Compare two runs:
 
 ```bash
-pyfhircheck compare evidence/run-a evidence/run-b --fail-on-new-errors
+pyrofile compare evidence/run-a evidence/run-b --fail-on-new-errors
 ```
 
 The diff reports new errors, resolved issues, severity changes, and config/profile/terminology drift.
@@ -283,7 +299,7 @@ The diff reports new errors, resolved issues, severity changes, and config/profi
 ## CI integration
 
 ```bash
-pyfhircheck folder fhir-resources -c pyfhircheck.json \
+pyrofile folder fhir-resources -c pyrofile.json \
   --json-output validation-report.json \
   --operation-outcome-output operation-outcome.json \
   --ci-summary-output validation-summary.txt
@@ -296,12 +312,12 @@ Use exit code `1` to fail the pipeline when validation errors are present. Set `
 
 ## Agent and automation output
 
-For LLM agents and CI parsers, use `--agent-output` to emit a single JSON object (`pyfhircheck.agent-output.v1`) with status, truncated top issues (including rule hints and fingerprints), and the evidence path.
+For LLM agents and CI parsers, use `--agent-output` to emit a single JSON object (`pyrofile.agent-output.v1`) with status, truncated top issues (including rule hints and fingerprints), and the evidence path.
 
 ```bash
-pyfhircheck file patient.json --agent-output --max-issues 5
-pyfhircheck rules   # machine-readable rule catalog
-pyfhircheck explain profile.required --json
+pyrofile file patient.json --agent-output --max-issues 5
+pyrofile rules   # machine-readable rule catalog
+pyrofile explain profile.required --json
 ```
 
 ## Observability
@@ -309,10 +325,10 @@ pyfhircheck explain profile.required --json
 Structured JSON logs are written to **stderr** (stdout stays clean for `--agent-output` and piped JSON).
 
 ```bash
-export PYFHIRCHECK_LOG_LEVEL=INFO      # default: WARNING
-export PYFHIRCHECK_LOG_FORMAT=json   # or console
+export PYROFILE_LOG_LEVEL=INFO      # default: WARNING
+export PYROFILE_LOG_FORMAT=json   # or console
 
-pyfhircheck file patient.json --log-level INFO
+pyrofile file patient.json --log-level INFO
 ```
 
 Logs include correlation IDs, run timing, package download retries, and validation summaries.
@@ -343,7 +359,7 @@ Issue-level expectations:
 `expectedOperationOutcome.issue` is also accepted for OperationOutcome-compatible matching. Run fixtures with:
 
 ```bash
-pyfhircheck conformance examples/conformance
+pyrofile conformance examples/conformance
 ```
 
 ## Development
@@ -351,17 +367,17 @@ pyfhircheck conformance examples/conformance
 ```bash
 uv sync
 uv run pytest tests/ -v
-uv run mypy src/pyfhircheck/
+uv run mypy src/pyrofile_validator/
 uv run python -m build
 ```
 
 GitHub Actions CI runs lint, type check, tests, and build on every push and PR. See [`.github/workflows/ci.yml`](.github/workflows/ci.yml).
 
-To publish a release, configure PyPI trusted publishing for the `pypi` GitHub environment, update `pyfhircheck.__version__`, and publish a GitHub release tagged with either the version (for example `0.2.0`) or a `v` prefix (`v0.2.0`). The [publish workflow](.github/workflows/publish.yml) verifies the tag, runs the test suite, builds the distributions, and publishes them without a long-lived API token.
+To publish a release, configure PyPI trusted publishing for the `pypi` GitHub environment, update `pyrofile_validator.__version__`, and publish a GitHub release tagged with either the version (for example `0.3.0`) or a `v` prefix (`v0.3.0`). The [publish workflow](.github/workflows/publish.yml) verifies the tag, runs the test suite, builds the distributions, and publishes them without a long-lived API token.
 
 ## HL7 parity
 
-pyfhircheck is tested against the official [HL7 fhir-test-cases](https://github.com/FHIR/fhir-test-cases) conformance suite. Each test case includes a FHIR resource and the expected HAPI validator outcome.
+pyrofile is tested against the official [HL7 fhir-test-cases](https://github.com/FHIR/fhir-test-cases) conformance suite. Each test case includes a FHIR resource and the expected HAPI validator outcome.
 
 | Metric | Value |
 |--------|-------|
@@ -377,9 +393,9 @@ Run the parity suite yourself:
 
 ```python
 from pathlib import Path
-from pyfhircheck.parity.hl7_runner import run_hl7_test_cases, format_hl7_report
+from pyrofile_validator.parity.hl7_runner import run_hl7_test_cases, format_hl7_report
 
-report = run_hl7_test_cases(Path("/tmp/fhir-test-cases"), Path(".pyfhircheck/packages"))
+report = run_hl7_test_cases(Path("/tmp/fhir-test-cases"), Path(".pyrofile/packages"))
 print(format_hl7_report(report))
 ```
 
@@ -390,9 +406,9 @@ The percentage is selected-case pass/fail agreement, not feature coverage or ful
 The native R4 backend remains the default. Install the pinned, checksum-verified 6.10.0 Java artifact explicitly before selecting it:
 
 ```bash
-pyfhircheck backend install
-pyfhircheck backend doctor
-pyfhircheck file patient.json --backend hl7
+pyrofile backend install
+pyrofile backend doctor
+pyrofile file patient.json --backend hl7
 ```
 
 Validation never downloads the JAR and never falls back between backends.
@@ -405,3 +421,7 @@ Validation never downloads the JAR and never falls back between backends.
 ## Roadmap
 
 See [docs/parity-roadmap.md](docs/parity-roadmap.md) for parity gates and current status against HAPI / HL7 validator behavior.
+
+## Trademark
+
+HL7, FHIR and the FHIR [FLAME DESIGN] are registered trademarks of Health Level Seven International and their use does not constitute endorsement by HL7.

@@ -5,12 +5,12 @@ from pathlib import Path
 
 import pytest
 
-from pyfhircheck.cli import main
-from pyfhircheck.config import ValidatorConfig
-from pyfhircheck.conformance import run_conformance_cases
-from pyfhircheck.evidence.store import EvidenceStore
-from pyfhircheck.exceptions import ConformanceError, ConfigError, EvidenceError, PackageError
-from pyfhircheck.profiles.package import PackageResolver
+from pyrofile_validator.cli import main
+from pyrofile_validator.config import ValidatorConfig
+from pyrofile_validator.conformance import run_conformance_cases
+from pyrofile_validator.evidence.store import EvidenceStore
+from pyrofile_validator.exceptions import ConformanceError, ConfigError, EvidenceError, PackageError
+from pyrofile_validator.profiles.package import PackageResolver
 
 
 def test_config_load_missing_file(tmp_path: Path) -> None:
@@ -46,7 +46,7 @@ def test_evidence_load_invalid_json(tmp_path: Path) -> None:
 
 
 def test_package_copy_missing_local_source(tmp_path: Path) -> None:
-    config = tmp_path / "pyfhircheck.json"
+    config = tmp_path / "pyrofile.json"
     config.write_text(
         json.dumps(
             {

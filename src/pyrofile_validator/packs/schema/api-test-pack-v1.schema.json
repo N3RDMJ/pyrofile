@@ -1,0 +1,59 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://pyrofile.dev/schema/api-test-pack-v1.schema.json",
+  "title": "pyrofile API test pack v1",
+  "type": "object",
+  "required": ["schemaVersion", "name", "scenarios"],
+  "additionalProperties": false,
+  "properties": {
+    "schemaVersion": {"const": "1"},
+    "name": {"type": "string", "minLength": 1},
+    "description": {"type": "string"},
+    "packageDependencies": {"type": "array", "items": {"type": "string"}},
+    "requiredInputs": {"type": "array", "items": {"type": "string"}},
+    "scenarios": {
+      "type": "array",
+      "items": {"$ref": "#/$defs/scenario"}
+    }
+  },
+  "$defs": {
+    "scenario": {
+      "type": "object",
+      "required": ["id", "request"],
+      "properties": {
+        "id": {"type": "string", "minLength": 1},
+        "name": {"type": "string"},
+        "request": {
+          "type": "object",
+          "required": ["method", "path"],
+          "properties": {
+            "method": {"type": "string"},
+            "path": {"type": "string"},
+            "query": {"type": "object"},
+            "headers": {"type": "object", "additionalProperties": {"type": "string"}},
+            "body": true
+          }
+        },
+        "assertions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["type"],
+            "properties": {
+              "type": {"type": "string"},
+              "expected": true,
+              "expression": {"type": "string"},
+              "name": {"type": "string"}
+            }
+          }
+        },
+        "prerequisites": {"type": "array", "items": {"type": "string"}},
+        "extract": {"type": "array"},
+        "skipIf": {"oneOf": [{"type": "object"}, {"type": "array"}]},
+        "mutating": {"type": "boolean"},
+        "validateResponse": {"type": "boolean"},
+        "profiles": {"type": "array", "items": {"type": "string"}}
+      }
+    }
+  }
+}

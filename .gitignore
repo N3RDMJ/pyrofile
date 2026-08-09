@@ -7,12 +7,12 @@ __pycache__/
 *.py[cod]
 *.egg-info/
 evidence/
-!src/pyfhircheck/evidence/
-!src/pyfhircheck/evidence/*.py
+!src/pyrofile_validator/evidence/
+!src/pyrofile_validator/evidence/*.py
 tmp-*-report.json
 tmp-oo.json
 tmp-ci.txt
 plan.md
-.pyfhircheck/
+.pyrofile/
 .claude/projects/
 .claude/settings*

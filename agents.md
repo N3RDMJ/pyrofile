@@ -1,10 +1,10 @@
-# pyfhircheck
+# Pyrofile
 
-A fast, comprehensive FHIR resource validator for Python — targeting HAPI-level coverage with Python-native performance.
+A Python-first FHIR R4 validator with native and HL7 reference backends, reproducible evidence, and drift detection.
 
 ## Project overview
 
-pyfhircheck validates FHIR R4/R5 resources against StructureDefinitions, ValueSets, CodeSystems, and Implementation Guide profiles. The goal is to be the first Python FHIR validator that matches the depth of HAPI (Java) and medvertical/records-fhir-validator (TypeScript) while being significantly faster through async I/O, compiled FHIRPath caching, and zero-copy parsing.
+Pyrofile validates FHIR R4 resources against StructureDefinitions, ValueSets, CodeSystems, and Implementation Guide profiles. Treat the native engine as an evolving implementation and use the optional pinned HL7 backend where reference-validator behavior is required.
 
 ## Architecture
 
@@ -22,16 +22,16 @@ CustomRuleExecutor
 
 | Module | Responsibility |
 |--------|---------------|
-| `pyfhircheck.core.engine` | Orchestrates the executor pipeline, collects issues |
-| `pyfhircheck.core.executors.*` | One module per executor (structural, profile, terminology, invariant, reference, metadata, custom) |
-| `pyfhircheck.profiles.loader` | Loads StructureDefinitions from FHIR NPM packages (.tgz) and local files |
-| `pyfhircheck.profiles.snapshot` | Generates snapshots from differential-only StructureDefinitions |
-| `pyfhircheck.terminology.resolver` | Stratified terminology resolution (local-first / server-first / local-only) with circuit breaker |
-| `pyfhircheck.terminology.valueset` | ValueSet expansion and membership testing |
-| `pyfhircheck.fhirpath.evaluator` | FHIRPath expression compilation, caching (LRU, keyed by version+expression), and evaluation |
-| `pyfhircheck.slicing` | Discriminator matching (value, pattern, type, profile, exists), slice cardinality enforcement |
-| `pyfhircheck.cache` | Multi-layer cache: FHIRPath expressions, SD snapshots, ValueSet expansions, terminology lookups |
-| `pyfhircheck.cli` | CLI entry point (`python -m pyfhircheck`) |
+| `pyrofile_validator.core.engine` | Orchestrates the executor pipeline, collects issues |
+| `pyrofile_validator.core.executors.*` | One module per executor (structural, profile, terminology, invariant, reference, metadata, custom) |
+| `pyrofile_validator.profiles.loader` | Loads StructureDefinitions from FHIR NPM packages (.tgz) and local files |
+| `pyrofile_validator.profiles.snapshot` | Generates snapshots from differential-only StructureDefinitions |
+| `pyrofile_validator.terminology.resolver` | Stratified terminology resolution (local-first / server-first / local-only) with circuit breaker |
+| `pyrofile_validator.terminology.valueset` | ValueSet expansion and membership testing |
+| `pyrofile_validator.fhirpath.evaluator` | FHIRPath expression compilation, caching (LRU, keyed by version+expression), and evaluation |
+| `pyrofile_validator.slicing` | Discriminator matching (value, pattern, type, profile, exists), slice cardinality enforcement |
+| `pyrofile_validator.cache` | Multi-layer cache: FHIRPath expressions, SD snapshots, ValueSet expansions, terminology lookups |
+| `pyrofile_validator.cli` | CLI entry point (`python -m pyrofile_validator`) |
 
 ### Performance strategy
 
@@ -51,10 +51,10 @@ uv sync
 uv run pytest tests/ -v
 
 # Run tests with coverage
-uv run pytest tests/ --cov=pyfhircheck --cov-report=term-missing
+uv run pytest tests/ --cov=pyrofile_validator --cov-report=term-missing
 
 # Type check
-uv run mypy src/pyfhircheck/
+uv run mypy src/pyrofile_validator/
 
 # Lint
 uv run ruff check src/ tests/
@@ -63,7 +63,7 @@ uv run ruff check src/ tests/
 uv run ruff format src/ tests/
 
 # Run the validator CLI
-uv run pyfhircheck validate <resource.json>
+uv run pyrofile validate <resource.json>
 
 # Run conformance test suite against HL7 fhir-test-cases
 uv run pytest tests/conformance/ -v --tb=short

@@ -7,9 +7,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from pyfhircheck import BackendError, Validator
-from pyfhircheck.config import ValidatorConfig
-from pyfhircheck.hl7_backend import HL7_VALIDATOR_SHA256, Hl7BackendManager
+from pyrofile_validator import BackendError, Validator
+from pyrofile_validator.config import ValidatorConfig
+from pyrofile_validator.hl7_backend import HL7_VALIDATOR_SHA256, Hl7BackendManager
 
 
 def test_hl7_backend_does_not_download_or_fallback_when_missing(tmp_path: Path) -> None:
@@ -27,8 +27,8 @@ def test_hl7_backend_maps_operation_outcome_and_records_evidence(
     manager = Hl7BackendManager(tmp_path)
     manager.install_dir.mkdir(parents=True)
     manager.jar_path.write_bytes(b"fixture")
-    monkeypatch.setattr("pyfhircheck.hl7_backend._sha256", lambda path: HL7_VALIDATOR_SHA256)
-    monkeypatch.setattr("pyfhircheck.hl7_backend._java_version", lambda java: 'openjdk version "17"')
+    monkeypatch.setattr("pyrofile_validator.hl7_backend._sha256", lambda path: HL7_VALIDATOR_SHA256)
+    monkeypatch.setattr("pyrofile_validator.hl7_backend._java_version", lambda java: 'openjdk version "17"')
 
     def fake_run(args: list[str], **kwargs: object) -> SimpleNamespace:
         output_path = Path(args[args.index("-output") + 1])
@@ -51,7 +51,7 @@ def test_hl7_backend_maps_operation_outcome_and_records_evidence(
         )
         return SimpleNamespace(stdout=b"", stderr=b"", returncode=1)
 
-    monkeypatch.setattr("pyfhircheck.hl7_backend.subprocess.run", fake_run)
+    monkeypatch.setattr("pyrofile_validator.hl7_backend.subprocess.run", fake_run)
     report = Validator(
         ValidatorConfig(backend="hl7", hl7_tool_cache_dir=str(tmp_path))
     ).validate_resource({"resourceType": "Patient"})

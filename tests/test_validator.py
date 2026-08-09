@@ -4,14 +4,14 @@ import json
 import tarfile
 from pathlib import Path
 
-from pyfhircheck.config import PackageConfig, ValidatorConfig
-from pyfhircheck.core.engine import Validator
-from pyfhircheck.evidence.drift import compare_reports
-from pyfhircheck.evidence.store import EvidenceStore
-from pyfhircheck.models import Status
-from pyfhircheck.profiles.package import PackageResolver
-from pyfhircheck.reporting.output import operation_outcome
-from pyfhircheck.terminology.resolver import TerminologyResolver
+from pyrofile_validator.config import PackageConfig, ValidatorConfig
+from pyrofile_validator.core.engine import Validator
+from pyrofile_validator.evidence.drift import compare_reports
+from pyrofile_validator.evidence.store import EvidenceStore
+from pyrofile_validator.models import Status
+from pyrofile_validator.profiles.package import PackageResolver
+from pyrofile_validator.reporting.output import operation_outcome
+from pyrofile_validator.terminology.resolver import TerminologyResolver
 
 
 def valid_patient() -> dict:
@@ -232,7 +232,7 @@ def test_operation_outcome_includes_location_profile_and_precise_issue_type() ->
     profile_issue = next(issue for issue in outcome["issue"] if issue["details"]["coding"][0]["code"] == "profile.unknown")
     assert profile_issue["code"] == "business-rule"
     assert profile_issue["details"]["coding"][1] == {
-        "system": "https://pyfhircheck.local/profiles",
+        "system": "https://pyrofile.local/profiles",
         "code": "http://example.test/StructureDefinition/patient",
         "display": "Validated profile",
     }
@@ -1131,7 +1131,7 @@ def test_package_download_retries_transient_failures(tmp_path: Path, monkeypatch
             raise TimeoutError("temporary")
         return Response()
 
-    monkeypatch.setattr("pyfhircheck.profiles.package.urlopen", flaky_urlopen)
+    monkeypatch.setattr("pyrofile_validator.profiles.package.urlopen", flaky_urlopen)
 
     resolved = PackageResolver(tmp_path).resolve(PackageConfig(name="example.retry", version="1.0.0"))
 

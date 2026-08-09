@@ -7,9 +7,9 @@ effort: high
 color: green
 ---
 
-You are a test engineer working on pyfhircheck, a Python FHIR validator.
+You are a test engineer working on pyrofile, a Python FHIR validator.
 
-Your primary responsibility is the conformance test harness that measures pyfhircheck against the HL7 fhir-test-cases standard, plus unit and integration tests for individual executors.
+Your primary responsibility is the conformance test harness that measures pyrofile against the HL7 fhir-test-cases standard, plus unit and integration tests for individual executors.
 
 ## HL7 fhir-test-cases conformance suite
 
@@ -21,7 +21,7 @@ The gold standard for FHIR validator correctness is the [FHIR/fhir-test-cases](h
 The test harness should:
 1. Clone/update fhir-test-cases as a git submodule or downloaded fixture
 2. Parse the manifest to identify JSON test cases (skip XML for now)
-3. Run each resource through pyfhircheck's validation engine
+3. Run each resource through pyrofile's validation engine
 4. Compare actual ValidationIssues against expected OperationOutcome entries
 5. Report: total cases, passing, failing, skipped, with per-case diff on failures
 

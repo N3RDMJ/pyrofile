@@ -3,9 +3,9 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from pyfhircheck.config import ValidatorConfig
-from pyfhircheck.cli import main
-from pyfhircheck.conformance import run_conformance_cases
+from pyrofile_validator.config import ValidatorConfig
+from pyrofile_validator.cli import main
+from pyrofile_validator.conformance import run_conformance_cases
 
 
 def test_conformance_harness_reports_pass_rate(tmp_path: Path) -> None:
@@ -71,7 +71,7 @@ def test_conformance_matches_operation_outcome_expected_issue(tmp_path: Path) ->
                             "details": {
                                 "coding": [
                                     {
-                                        "system": "https://pyfhircheck.local/rules",
+                                        "system": "https://pyrofile.local/rules",
                                         "code": "datatype.invalid",
                                     }
                                 ]

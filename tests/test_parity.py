@@ -5,8 +5,8 @@ from pathlib import Path
 
 import pytest
 
-from pyfhircheck.parity.runner import evaluate_case, load_corpus, run_parity
-from pyfhircheck.parity.hl7_runner import run_hl7_test_cases
+from pyrofile_validator.parity.runner import evaluate_case, load_corpus, run_parity
+from pyrofile_validator.parity.hl7_runner import run_hl7_test_cases
 
 CORPUS_DIR = Path(__file__).parent / "corpus" / "cases"
 
@@ -22,7 +22,7 @@ def test_all_cases_match_expected_status():
     for case in cases:
         result = evaluate_case(case)
         if not result.status_match:
-            failures.append(f"{case.id}: expected {case.expected_status}, got {result.pyfhircheck_status}")
+            failures.append(f"{case.id}: expected {case.expected_status}, got {result.pyrofile_status}")
     assert not failures, "Cases with wrong status:\n" + "\n".join(failures)
 
 
@@ -146,7 +146,7 @@ def test_hl7_manifest_fetches_declared_canonical_profiles(tmp_path: Path, monkey
         encoding="utf-8",
     )
     monkeypatch.setattr(
-        "pyfhircheck.profiles.package._read_url",
+        "pyrofile_validator.profiles.package._read_url",
         lambda source, timeout, attempts=3: json.dumps(profile).encode(),
     )
 
@@ -166,5 +166,5 @@ def test_individual_case(case_id: str):
     case = next(c for c in cases if c.id == case_id)
     result = evaluate_case(case)
     assert result.status_match, (
-        f"{case_id}: expected {case.expected_status}, got {result.pyfhircheck_status}"
+        f"{case_id}: expected {case.expected_status}, got {result.pyrofile_status}"
     )

@@ -1,18 +1,18 @@
-# pyfhircheck compared with established FHIR validators
+# pyrofile compared with established FHIR validators
 
 _Research date: 2026-08-04. Competitor facts below come only from first-party documentation and source repositories._
 
 ## Executive summary
 
-pyfhircheck already has a useful Python-native niche: deterministic evidence, drift comparison, CI-oriented output, bounded live-server scanning, and a straightforward library API. Its strongest differentiator is not yet validation fidelity; it is the workflow around validation.
+pyrofile already has a useful Python-native niche: deterministic evidence, drift comparison, CI-oriented output, bounded live-server scanning, and a straightforward library API. Its strongest differentiator is not yet validation fidelity; it is the workflow around validation.
 
 The established resource validators are ahead in three material areas:
 
 1. The HL7 Java validator, and HAPI FHIR which embeds that reference validator, implement a much broader and more authoritative interpretation of StructureDefinition, snapshot, slicing, extension, FHIRPath, reference, narrative, and terminology rules.
 2. HAPI and Firely expose mature, composable validation-support and terminology-service interfaces with reusable caches and external reference resolution.
-3. Inferno tests whether a FHIR API actually behaves as its Implementation Guide requires. pyfhircheck currently samples search results and validates their resource content; it does not test REST interactions, search semantics, error responses, SMART discovery, or authorization behavior.
+3. Inferno tests whether a FHIR API actually behaves as its Implementation Guide requires. pyrofile currently samples search results and validates their resource content; it does not test REST interactions, search semantics, error responses, SMART discovery, or authorization behavior.
 
-The highest-value strategy is therefore two-track: improve resource-validation fidelity independently from API behavior testing. For near-term trust, pyfhircheck should optionally use the HL7 validator as an oracle/backend while retaining its Python API, evidence, and drift features. For API validation, it should add an explicit test-plan model rather than treating a resource crawl as proof of server conformance.
+The highest-value strategy is therefore two-track: improve resource-validation fidelity independently from API behavior testing. For near-term trust, pyrofile should optionally use the HL7 validator as an oracle/backend while retaining its Python API, evidence, and drift features. For API validation, it should add an explicit test-plan model rather than treating a resource crawl as proof of server conformance.
 
 ## Scope: two different kinds of validation
 
@@ -23,26 +23,26 @@ This comparison deliberately separates:
 
 HL7 Validator CLI, HAPI Instance Validator, and Firely Validator primarily solve the first problem. Inferno primarily solves the second and delegates resource validation to the HL7 Java validator. HL7 itself warns that static resource validation is not enough to prove conformance ([FHIR validation specification](https://hl7.org/fhir/R5/validation.html)).
 
-## Current pyfhircheck baseline
+## Current pyrofile baseline
 
 The current implementation provides:
 
-- R4/4.0.1 JSON resource and Bundle validation only; configuration rejects other FHIR versions ([configuration](../src/pyfhircheck/config.py)).
+- R4/4.0.1 JSON resource and Bundle validation only; configuration rejects other FHIR versions ([configuration](../src/pyrofile_validator/config.py)).
 - Core structural rules, profiles from local files/folders/`.tgz` packages or URLs, differential overlay, selected slicing discriminators, extensions, references, Bundle rules, and FHIRPath invariants ([README](../README.md#features)).
-- Package-local CodeSystem and ValueSet membership and display checks, with an optional explicitly configured remote terminology-service client ([terminology resolver](../src/pyfhircheck/terminology/resolver.py)).
-- A synchronous server scan which reads `/metadata`, performs sequential searches, follows same-origin pagination, retries selected transient failures, supports supplied headers/an auth callback, and records whether limits or failures made the scan incomplete ([API implementation](../src/pyfhircheck/api.py)).
+- Package-local CodeSystem and ValueSet membership and display checks, with an optional explicitly configured remote terminology-service client ([terminology resolver](../src/pyrofile_validator/terminology/resolver.py)).
+- A synchronous server scan which reads `/metadata`, performs sequential searches, follows same-origin pagination, retries selected transient failures, supports supplied headers/an auth callback, and records whether limits or failures made the scan incomplete ([API implementation](../src/pyrofile_validator/api.py)).
 - JSON report, OperationOutcome-compatible output, CI summary, issue fingerprints, evidence manifests, and cross-run drift comparison ([README](../README.md#output)). These are genuinely competitive workflow features.
 
 There are two important limits on the current **92.1% (152/165)** selected-case agreement result:
 
 - The headline compares final pass/fail status. The matrix separately records normalized severity, category, and location, but does not claim diagnostic-text identity.
-- The harness skips whole HL7 test modules including terminology, advanced terminology, Questionnaire, XHTML, signatures, security, API, versions, logical models, StructureDefinition, format, package-versioning, and measures; it then selects only R4 JSON cases with a Java outcome ([parity runner](../src/pyfhircheck/parity/hl7_runner.py)).
+- The harness skips whole HL7 test modules including terminology, advanced terminology, Questionnaire, XHTML, signatures, security, API, versions, logical models, StructureDefinition, format, package-versioning, and measures; it then selects only R4 JSON cases with a Java outcome ([parity runner](../src/pyrofile_validator/parity/hl7_runner.py)).
 
 It is a useful regression indicator, but it is not evidence of 92.1% feature coverage of the HL7 validator. The evaluated profile-module subset currently matches 61/61.
 
 ## Capability comparison
 
-| Area | pyfhircheck | HL7 Validator CLI | HAPI Instance Validator | Firely .NET Validator | Inferno |
+| Area | pyrofile | HL7 Validator CLI | HAPI Instance Validator | Firely .NET Validator | Inferno |
 |---|---|---|---|---|---|
 | Primary job | R4 JSON resource validation plus evidence and a bounded server crawl | Authoritative cross-version resource validation | Embeddable Java validation using the HL7 reference validator | Embeddable .NET profile validation | Executable FHIR API/IG conformance tests |
 | FHIR versions/formats | R4 JSON | STU2 through R5-family models; XML/JSON and version-dependent Turtle, plus optional native schema checks | Version-specific contexts/modules from DSTU2 through R5, including R4B support | Stable STU3, R4, R4B, R5 SDK families; preview R6; JSON/XML model ecosystem | Depends on the test kit; resource validation delegates to HL7 validator |
@@ -61,7 +61,7 @@ The HL7 validator is the strongest correctness baseline. Its repository describe
 
 What it does better:
 
-- **Broader semantic fidelity.** It is the practical oracle for snapshot generation, differential inheritance, slicing/reslicing, extension contexts, FHIRPath invariants, terminology bindings, narrative and reference rules. pyfhircheck's own roadmap names incomplete snapshot edge cases, slicing/reslicing, FHIRPath behavior, terminology, and XML/narrative validation as gaps ([local limitations](../README.md#current-limitations)).
+- **Broader semantic fidelity.** It is the practical oracle for snapshot generation, differential inheritance, slicing/reslicing, extension contexts, FHIRPath invariants, terminology bindings, narrative and reference rules. pyrofile's own roadmap names incomplete snapshot edge cases, slicing/reslicing, FHIRPath behavior, terminology, and XML/narrative validation as gaps ([local limitations](../README.md#current-limitations)).
 - **Version and format coverage.** Its CLI validates XML and JSON across supported versions and Turtle for supported versions, and can additionally request native XML Schema, JSON Schema, or ShEx validation ([ValidateCommand source](https://github.com/hapifhir/org.hl7.fhir.core/blob/master/org.hl7.fhir.validation.cli/src/main/java/org/hl7/fhir/validation/cli/picocli/commands/ValidateCommand.java)).
 - **IG/package behavior.** `-ig` accepts packages, files, folders, or URLs, resolves dependencies, supports version-qualified packages, and uses package caches ([ValidationEngineOptions source](https://github.com/hapifhir/org.hl7.fhir.core/blob/master/org.hl7.fhir.validation.cli/src/main/java/org/hl7/fhir/validation/cli/picocli/options/ValidationEngineOptions.java)).
 - **Terminology depth.** It supports a remote terminology server, persistent terminology response cache, expansion parameters, SNOMED editions, display policies, terminology routing diagnostics, and operation logs ([ValidationEngineOptions](https://github.com/hapifhir/org.hl7.fhir.core/blob/master/org.hl7.fhir.validation.cli/src/main/java/org/hl7/fhir/validation/cli/picocli/options/ValidationEngineOptions.java), [InstanceValidatorOptions](https://github.com/hapifhir/org.hl7.fhir.core/blob/master/org.hl7.fhir.validation.cli/src/main/java/org/hl7/fhir/validation/cli/picocli/options/InstanceValidatorOptions.java)).
@@ -75,7 +75,7 @@ HAPI embeds the HL7 reference validator and adds a mature Java integration layer
 
 What it does better:
 
-- **Composable validation support.** `ValidationSupportChain` can combine built-in definitions, pre-populated custom artifacts, NPM packages, snapshot generation, in-memory terminology, common code-system logic, remote terminology, persisted terminology, and unknown-code policy ([validation support modules](https://hapifhir.io/hapi-fhir/docs/validation/validation_support_modules.html)). pyfhircheck has concrete loaders but no comparable public provider protocol.
+- **Composable validation support.** `ValidationSupportChain` can combine built-in definitions, pre-populated custom artifacts, NPM packages, snapshot generation, in-memory terminology, common code-system logic, remote terminology, persisted terminology, and unknown-code policy ([validation support modules](https://hapifhir.io/hapi-fhir/docs/validation/validation_support_modules.html)). pyrofile has concrete loaders but no comparable public provider protocol.
 - **Terminology integration.** HAPI documents local validation, limitations for external-content systems such as LOINC/SNOMED CT, a remote terminology adapter using standard `$validate-code` operations, and a cache decorator around the entire support chain ([validation support modules](https://hapifhir.io/hapi-fhir/docs/validation/validation_support_modules.html)).
 - **Snapshot and package handling.** `SnapshotGeneratingValidationSupport` generates missing snapshots and `NpmPackageValidationSupport` supplies package artifacts, with versioned profile selection supported by the server package registry ([Instance Validator](https://hapifhir.io/hapi-fhir/docs/validation/instance_validator.html#validating-using-packages)).
 - **Reuse/performance guidance.** HAPI explicitly recommends sharing validation support/cache objects across validator instances, rather than rebuilding profile and terminology state for every resource ([Instance Validator](https://hapifhir.io/hapi-fhir/docs/validation/instance_validator.html#validating-using-packages)).
@@ -90,7 +90,7 @@ Firely offers separate versioned SDK/validator packages and a dependency-injecte
 What it does better:
 
 - **A deep, extensible compiled model.** Firely compiles StructureDefinitions into assertion schemas covering cardinality, binding, types, FHIRPath invariants, slicing, and related constraints. Custom schema builders can contribute new assertions ([profile-validation internals](https://docs.fire.ly/projects/Firely-NET-SDK/en/latest/validation/profile-validation-internals.html)).
-- **Explicit dependency seams.** The high-level validator accepts an async resource resolver, terminology service, optional external-reference resolver, settings, and optional schema resolver. It returns a coded FHIR OperationOutcome ([profile validation](https://docs.fire.ly/projects/Firely-NET-SDK/en/latest/validation/profile-validation.html)). This is a cleaner extension surface than pyfhircheck's concrete registries/resolver.
+- **Explicit dependency seams.** The high-level validator accepts an async resource resolver, terminology service, optional external-reference resolver, settings, and optional schema resolver. It returns a coded FHIR OperationOutcome ([profile validation](https://docs.fire.ly/projects/Firely-NET-SDK/en/latest/validation/profile-validation.html)). This is a cleaner extension surface than pyrofile's concrete registries/resolver.
 - **Snapshot and artifact resolution.** Resolver decorators combine directory, zip, web, memory, multi-source, cache, and on-demand snapshot generation; the cache is documented as thread-safe ([standard resolvers](https://docs.fire.ly/projects/Firely-NET-SDK/en/latest/resource-resolving/standard-resolvers.html)). Its NPM package source resolves dependencies and uses the shared FHIR package cache ([FHIR Package Source](https://docs.fire.ly/projects/Firely-NET-SDK/en/latest/resource-resolving/fhirpackagesource.html)).
 - **Terminology abstraction.** The SDK exposes standard terminology operations including validate-code, expand, lookup, translate, subsumes, and closure; an external service implements all operations, and multi-service routing supports local-first/fallback patterns ([terminology services](https://docs.fire.ly/projects/Firely-NET-SDK/en/sdk6/validation/terminology-service.html)).
 - **Reusable, concurrent caches.** Compiled schemas are cached by default and can use a caller-supplied `ConcurrentDictionary` shared across validators ([profile-validation internals](https://docs.fire.ly/projects/Firely-NET-SDK/en/latest/validation/profile-validation-internals.html)).
@@ -108,13 +108,13 @@ What it does better:
 - **Authentication depth.** FHIR clients accept bearer tokens and custom headers; `AuthInfo` supports SMART App Launch, public/confidential clients, asymmetric clients, backend services, discovery, PKCE, token refresh, and reusable authorization tests ([making requests](https://inferno-framework.github.io/docs/writing-tests/making-requests.html), [inputs and AuthInfo](https://inferno-framework.github.io/docs/writing-tests/test-inputs-outputs.html#authinfo)).
 - **Deployment and result interfaces.** Test kits ship as standalone applications with web/API/CLI surfaces, workers, Redis, and a separate validator service ([deployment](https://inferno-framework.github.io/docs/deployment/)).
 
-Inferno is heavier (Ruby plus services/Docker in its default deployment) and requires test-kit authoring. pyfhircheck therefore keeps `scan_api()` separate from its explicit scenario runner; indiscriminately crawling resource types cannot establish behavioral conformance.
+Inferno is heavier (Ruby plus services/Docker in its default deployment) and requires test-kit authoring. pyrofile therefore keeps `scan_api()` separate from its explicit scenario runner; indiscriminately crawling resource types cannot establish behavioral conformance.
 
 ## Ranked gaps and recommendations
 
 ### Resource validation track
 
-1. **P0 — Establish a trustworthy compatibility mode.** Add an optional `backend="hl7"` that invokes a pinned HL7 Validator CLI/service and maps its OperationOutcome into pyfhircheck's evidence model. Keep `backend="native"` for Python-only use. This immediately gives users a high-fidelity path while native parity improves and prevents the evidence/drift layer from depending on incomplete semantics.
+1. **P0 — Establish a trustworthy compatibility mode.** Add an optional `backend="hl7"` that invokes a pinned HL7 Validator CLI/service and maps its OperationOutcome into pyrofile's evidence model. Keep `backend="native"` for Python-only use. This immediately gives users a high-fidelity path while native parity improves and prevents the evidence/drift layer from depending on incomplete semantics.
 
 2. **P0 — Keep parity reporting coverage-first.** Publish evaluated/skipped counts per module and compare issue severity/code/path as well as pass/fail. Add real IG matrices (for example US Core, IPS, and ISiK) and differential/slicing/FHIRPath/terminology fixtures. Label the current metric “selected-case pass/fail agreement.”
 
@@ -138,7 +138,7 @@ Inferno is heavier (Ruby plus services/Docker in its default deployment) and req
 
 4. **P1 — Ship reusable IG test packs.** Begin with a narrow R4 “base REST” pack, then add one target IG relevant to project users. A pack must declare required profiles/packages, interactions, search parameters, authorization scopes, fixtures, and destructive-test policy.
 
-5. **P1 — Preserve pyfhircheck's workflow advantage.** Merge request/response evidence, resource OperationOutcomes, package/terminology provenance, completeness, timings, and drift into one deterministic run artifact. Add JUnit and SARIF exporters alongside existing JSON/OperationOutcome/CI output.
+5. **P1 — Preserve pyrofile's workflow advantage.** Merge request/response evidence, resource OperationOutcomes, package/terminology provenance, completeness, timings, and drift into one deterministic run artifact. Add JUnit and SARIF exporters alongside existing JSON/OperationOutcome/CI output.
 
 ## Recommended product position
 

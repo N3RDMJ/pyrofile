@@ -13,7 +13,7 @@ jobs:
     runs-on: ubuntu-latest
     environment:
       name: pypi
-      url: https://pypi.org/project/pyfhircheck/
+      url: https://pypi.org/project/pyrofile-validator/
     permissions:
       id-token: write
     steps:
@@ -36,7 +36,7 @@ jobs:
       - name: Verify release tag matches package version
         shell: bash
         run: |
-          package_version="$(uv run python -c 'import pyfhircheck; print(pyfhircheck.__version__)')"
+          package_version="$(uv run python -c 'import pyrofile_validator; print(pyrofile_validator.__version__)')"
           if [[ "${GITHUB_REF_NAME}" != "${package_version}" && "${GITHUB_REF_NAME}" != "v${package_version}" ]]; then
             echo "Release tag ${GITHUB_REF_NAME} does not match package version ${package_version}" >&2
             exit 1

@@ -1,6 +1,6 @@
 # HAPI FHIR Validator Parity Roadmap
 
-pyfhircheck does not yet have HAPI FHIR Validator parity. This roadmap defines the concrete gates needed before that claim can be made.
+pyrofile does not yet have HAPI FHIR Validator parity. This roadmap defines the concrete gates needed before that claim can be made.
 
 ## Parity Gates
 

@@ -3,9 +3,9 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from pyfhircheck import Validator
-from pyfhircheck.config import ValidatorConfig
-from pyfhircheck.profiles.loader import ProfileRegistry
+from pyrofile_validator import Validator
+from pyrofile_validator.config import ValidatorConfig
+from pyrofile_validator.profiles.loader import ProfileRegistry
 
 
 def test_profile_registry_resolves_exact_canonical_version(tmp_path: Path) -> None:

@@ -23,7 +23,7 @@ jobs:
         run: uv sync --frozen
 
       - name: Type check
-        run: uv run mypy src/pyfhircheck/
+        run: uv run mypy src/pyrofile_validator/
 
       - name: Test
         run: uv run pytest tests/ -q

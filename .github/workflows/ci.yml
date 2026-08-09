@@ -26,7 +26,7 @@ jobs:
         run: uv run ruff check src/ tests/
 
       - name: Type check
-        run: uv run mypy src/pyfhircheck/
+        run: uv run mypy src/pyrofile_validator/
 
       - name: Test
         run: uv run pytest tests/ -q

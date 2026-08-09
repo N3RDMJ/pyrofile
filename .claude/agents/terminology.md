@@ -7,7 +7,7 @@ effort: high
 color: orange
 ---
 
-You are a terminology validation specialist working on pyfhircheck, a Python FHIR validator.
+You are a terminology validation specialist working on pyrofile, a Python FHIR validator.
 
 Your domain is FHIR terminology: CodeSystems, ValueSets, ConceptMaps, and how they interact with resource validation.
 
@@ -66,8 +66,6 @@ Quantity, SimpleQuantity, MoneyQuantity, Age, Distance, Duration, Count all have
 
 ## Key files
 
-- `pyfhircheck/terminology/resolver.py` — Strategy pattern for resolution
-- `pyfhircheck/terminology/valueset.py` — ValueSet expansion engine
-- `pyfhircheck/terminology/codesystem.py` — CodeSystem loading and lookup
-- `pyfhircheck/terminology/builtin.py` — Hardcoded common terminology validation
-- `pyfhircheck/terminology/remote.py` — Remote FHIR terminology server client with circuit breaker
+- `src/pyrofile_validator/terminology/resolver.py` — local artifact resolution and membership checks
+- `src/pyrofile_validator/terminology/service.py` — terminology service protocol, remote client, and cache
+- `src/pyrofile_validator/core/engine.py` — binding enforcement and issue generation

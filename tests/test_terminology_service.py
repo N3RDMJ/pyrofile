@@ -8,8 +8,8 @@ from pathlib import Path
 from threading import Thread
 from typing import Any
 
-from pyfhircheck import FhirTerminologyService, Validator
-from pyfhircheck.config import TerminologyConfig, ValidatorConfig
+from pyrofile_validator import FhirTerminologyService, Validator
+from pyrofile_validator.config import TerminologyConfig, ValidatorConfig
 
 
 @contextmanager

@@ -22,10 +22,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Checkout pinned official test cases
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           repository: FHIR/fhir-test-cases
           ref: ${{ inputs.fhir_test_cases_ref || '02f09d0d5907f0e91406337117546a866f61388d' }}

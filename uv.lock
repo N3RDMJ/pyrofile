@@ -80,15 +80,15 @@ wheels = [
 
 [[package]]
 name = "fhirpathpy"
-version = "2.2.0"
+version = "2.2.3"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "antlr4-python3-runtime" },
     { name = "python-dateutil" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/d3/32/64498a35630a6b518539a6901065e42c629bc1242e7bb9fe38843e47f0f9/fhirpathpy-2.2.0.tar.gz", hash = "sha256:efd70f0892eb20017460172242c4888f160b6544eaa8ccbd251380bdfe59e524", size = 218155, upload-time = "2026-04-16T13:08:59.506Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/a0/8d/587e7fd21f8a6db39c445fd5b808623344ec58c8f3ae7bc972a215e2d7a5/fhirpathpy-2.2.3.tar.gz", hash = "sha256:d5787f42cad78f2a4e332f250b0f1b67d529574e9e71143af6675b9ac80e096b", size = 218260, upload-time = "2026-06-29T16:56:05.176Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/90/de/e677ece27f4fc2f44444e324e3a871be89de83fc541151d0cc661a72b501/fhirpathpy-2.2.0-py3-none-any.whl", hash = "sha256:a59832507e5f805b3901aa68b6539688154b5a49977ecd075a16aea4ce9c6e05", size = 232543, upload-time = "2026-04-16T13:08:57.096Z" },
+    { url = "https://files.pythonhosted.org/packages/1e/30/7ac78056464c6fd3062701af46574a779cbb378785d58920e8d8141792f7/fhirpathpy-2.2.3-py3-none-any.whl", hash = "sha256:da223da6fcf5efe4db6c1a19994ecebcf61cabb795103902f105485ad7675a10", size = 232575, upload-time = "2026-06-29T16:56:03.932Z" },
 ]
 
 [[package]]

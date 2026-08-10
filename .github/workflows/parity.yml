@@ -31,7 +31,7 @@ jobs:
           ref: ${{ inputs.fhir_test_cases_ref || '02f09d0d5907f0e91406337117546a866f61388d' }}
           path: .parity/fhir-test-cases
 
-      - uses: astral-sh/setup-uv@v5
+      - uses: astral-sh/setup-uv@v7
         with:
           enable-cache: true
           python-version: "3.12"

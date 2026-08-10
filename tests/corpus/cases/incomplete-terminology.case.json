@@ -1,0 +1,19 @@
+{
+  "id": "incomplete-terminology",
+  "description": "Unresolved terminology is incomplete, never a pass",
+  "ruleClass": "resourceType",
+  "expectedStatus": "INCOMPLETE",
+  "expectedIssueCodes": ["terminology.unresolved"],
+  "resource": {
+    "resourceType": "Observation",
+    "status": "final",
+    "code": {
+      "coding": [
+        {
+          "system": "https://terminology.example.test/codes",
+          "code": "unknown"
+        }
+      ]
+    }
+  }
+}

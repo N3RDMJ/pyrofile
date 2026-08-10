@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import hashlib
 import shutil
 import tarfile
 import tempfile
@@ -13,10 +14,13 @@ from urllib.parse import urlparse
 from urllib.request import Request, urlopen
 
 from pyrofile_validator.config import PackageConfig
+from pyrofile_validator.core.definitions import R4_RESOURCES
 from pyrofile_validator.exceptions import PackageError
 from pyrofile_validator.observability import get_logger
 
 logger = get_logger("package")
+
+R4_FHIR_VERSIONS = frozenset({"4.0", "4.0.0", "4.0.1", "R4"})
 
 
 @dataclass(frozen=True)
@@ -35,17 +39,22 @@ class ResolvedPackage:
     path: str
     cached: bool
     manifest: PackageManifest | None = None
+    requested_version: str | None = None
+    sha256: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         data: dict[str, Any] = {
             "name": self.name,
             "version": self.version,
+            "requestedVersion": self.requested_version or self.version,
             "source": self.source,
             "path": self.path,
             "cached": self.cached,
+            "sha256": self.sha256,
         }
         if self.manifest:
             data["dependencies"] = self.manifest.dependencies
+            data["fhirVersions"] = list(self.manifest.fhir_versions)
         return data
 
 
@@ -57,20 +66,172 @@ def parse_package_manifest(tgz_path: Path) -> PackageManifest | None:
                     extracted = archive.extractfile(member)
                     if extracted is None:
                         continue
-                    data = json.loads(extracted.read().decode("utf-8"))
-                    fhir_versions = data.get("fhirVersions", data.get("fhir-version-list", []))
-                    if isinstance(fhir_versions, str):
-                        fhir_versions = [fhir_versions]
-                    deps = data.get("dependencies", {})
-                    return PackageManifest(
-                        name=data.get("name", ""),
-                        version=data.get("version", ""),
-                        fhir_versions=tuple(fhir_versions) if isinstance(fhir_versions, list) else (),
-                        dependencies=dict(deps) if isinstance(deps, dict) else {},
-                    )
-    except (tarfile.TarError, json.JSONDecodeError, OSError):
+                    return _package_manifest(json.loads(extracted.read().decode("utf-8-sig")))
+    except (tarfile.TarError, json.JSONDecodeError, OSError, UnicodeDecodeError):
         pass
     return None
+
+
+def validate_definition_sources(
+    paths: Iterable[str], remote_sources: Iterable[str] = ()
+) -> None:
+    for raw in paths:
+        path = Path(raw)
+        if not path.exists():
+            raise PackageError(f"Definition source not found: {path}")
+        if path.is_file() and path.suffix == ".tgz":
+            _validate_package_archive(path, str(path))
+        elif path.is_file():
+            _validate_definition_file(path)
+        elif path.is_dir():
+            manifest_path = next(
+                (
+                    candidate
+                    for candidate in (path / "package" / "package.json", path / "package.json")
+                    if candidate.is_file()
+                ),
+                None,
+            )
+            if manifest_path is not None:
+                manifest = _read_manifest_file(manifest_path)
+                _ensure_r4_manifest(manifest, str(path))
+            for candidate in sorted(path.rglob("*.json")):
+                if candidate.name == "package.json":
+                    continue
+                _validate_definition_file(candidate, require_resource=False)
+        else:
+            raise PackageError(f"Unsupported definition source: {path}")
+
+    for source in remote_sources:
+        payload = _read_url(source, timeout=30)
+        if payload is None:
+            raise PackageError(f"Could not download required definition source {source}")
+        try:
+            resource = json.loads(payload.decode("utf-8-sig"))
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            resource = None
+        if isinstance(resource, dict) and isinstance(resource.get("resourceType"), str):
+            _validate_definition_resource(resource, source)
+            continue
+        with tempfile.NamedTemporaryFile(suffix=".tgz") as temporary:
+            temporary.write(payload)
+            temporary.flush()
+            _validate_package_archive(Path(temporary.name), source)
+
+
+def _package_manifest(data: Any) -> PackageManifest | None:
+    if not isinstance(data, dict):
+        return None
+    fhir_versions = data.get("fhirVersions", data.get("fhir-version-list", []))
+    if isinstance(fhir_versions, str):
+        fhir_versions = [fhir_versions]
+    dependencies = data.get("dependencies", {})
+    return PackageManifest(
+        name=data.get("name", "") if isinstance(data.get("name"), str) else "",
+        version=data.get("version", "") if isinstance(data.get("version"), str) else "",
+        fhir_versions=(
+            tuple(item for item in fhir_versions if isinstance(item, str))
+            if isinstance(fhir_versions, list)
+            else ()
+        ),
+        dependencies=(
+            {
+                str(name): str(version)
+                for name, version in dependencies.items()
+                if isinstance(name, str) and isinstance(version, str)
+            }
+            if isinstance(dependencies, dict)
+            else {}
+        ),
+    )
+
+
+def _read_manifest_file(path: Path) -> PackageManifest:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError, UnicodeDecodeError) as exc:
+        raise PackageError(f"Invalid FHIR package manifest {path}: {exc}") from exc
+    manifest = _package_manifest(data)
+    if manifest is None:
+        raise PackageError(f"Invalid FHIR package manifest {path}")
+    return manifest
+
+
+def _ensure_r4_manifest(manifest: PackageManifest, source: str) -> None:
+    if not manifest.name or not manifest.version:
+        raise PackageError(f"FHIR package {source} requires manifest name and version")
+    if not manifest.fhir_versions:
+        raise PackageError(f"FHIR package {source} requires fhirVersions identifying R4/4.0.1")
+    unsupported = sorted(set(manifest.fhir_versions) - R4_FHIR_VERSIONS)
+    if unsupported:
+        raise PackageError(
+            f"Package {source} targets FHIR {', '.join(unsupported)}, not R4/4.0.1"
+        )
+
+
+def _validate_package_archive(path: Path, source: str) -> None:
+    manifest = parse_package_manifest(path)
+    if manifest is None:
+        raise PackageError(f"Definition source {source} does not contain a valid package.json")
+    _ensure_r4_manifest(manifest, source)
+    try:
+        with tarfile.open(path, "r:gz") as archive:
+            for member in archive.getmembers():
+                if not member.isfile() or not member.name.endswith(".json"):
+                    continue
+                if member.name in {"package/package.json", "package.json"}:
+                    continue
+                if Path(member.name).name.startswith("._"):
+                    continue
+                extracted = archive.extractfile(member)
+                if extracted is None:
+                    continue
+                try:
+                    resource = json.loads(extracted.read().decode("utf-8-sig"))
+                except (json.JSONDecodeError, UnicodeDecodeError, OSError) as exc:
+                    raise PackageError(
+                        f"Invalid JSON definition {member.name} in {source}: {exc}"
+                    ) from exc
+                if isinstance(resource, dict) and isinstance(resource.get("resourceType"), str):
+                    _validate_definition_resource(resource, f"{source}:{member.name}")
+    except (tarfile.TarError, OSError) as exc:
+        raise PackageError(f"Invalid FHIR package archive {source}: {exc}") from exc
+
+
+def _validate_definition_file(path: Path, *, require_resource: bool = True) -> None:
+    if path.name.startswith("._"):
+        return
+    try:
+        resource = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (json.JSONDecodeError, OSError, UnicodeDecodeError) as exc:
+        raise PackageError(f"Invalid JSON definition source {path}: {exc}") from exc
+    if not isinstance(resource, dict) or not isinstance(resource.get("resourceType"), str):
+        if require_resource:
+            raise PackageError(f"Definition source {path} is not a FHIR resource")
+        return
+    _validate_definition_resource(resource, str(path))
+
+
+def _validate_definition_resource(resource: dict[str, Any], source: str) -> None:
+    if resource.get("resourceType") != "StructureDefinition":
+        return
+    fhir_version = resource.get("fhirVersion")
+    if isinstance(fhir_version, str) and fhir_version not in R4_FHIR_VERSIONS:
+        raise PackageError(
+            f"StructureDefinition source {source} targets FHIR {fhir_version}, not R4/4.0.1"
+        )
+    type_name = resource.get("type")
+    canonical = resource.get("url")
+    if (
+        resource.get("kind") == "resource"
+        and isinstance(type_name, str)
+        and type_name not in R4_RESOURCES
+        and isinstance(canonical, str)
+        and canonical.startswith("http://hl7.org/fhir/StructureDefinition/")
+    ):
+        raise PackageError(
+            f"StructureDefinition source {source} declares official non-R4 resource type {type_name}"
+        )
 
 
 class PackageResolver:
@@ -82,23 +243,24 @@ class PackageResolver:
 
     def resolve_with_dependencies(self, packages: Iterable[PackageConfig]) -> list[ResolvedPackage]:
         resolved_map: dict[str, ResolvedPackage] = {}
-        failed: set[str] = set()
         queue = list(packages)
         while queue:
             package = queue.pop(0)
-            if package.name in resolved_map or package.name in failed:
+            if package.name in resolved_map:
+                resolved = resolved_map[package.name]
+                if package.version != "latest" and resolved.version != package.version:
+                    raise PackageError(
+                        f"Package {package.name} has conflicting versions "
+                        f"{resolved.version!r} and {package.version!r}"
+                    )
                 continue
-            try:
-                resolved = self.resolve(package)
-            except PackageError:
-                failed.add(package.name)
-                logger.warning("skipping unavailable dependency %s@%s", package.name, package.version)
-                continue
+            resolved = self.resolve(package)
             resolved_map[package.name] = resolved
             if resolved.manifest:
                 for dep_name, dep_version in resolved.manifest.dependencies.items():
-                    if dep_name not in resolved_map and dep_name not in failed and not dep_name.startswith("hl7.fhir.r4.examples"):
-                        queue.append(PackageConfig(name=dep_name, version=dep_version, registry=package.registry))
+                    queue.append(
+                        PackageConfig(name=dep_name, version=dep_version, registry=package.registry)
+                    )
         return _topological_sort(resolved_map)
 
     def resolve(self, package: PackageConfig) -> ResolvedPackage:
@@ -106,11 +268,45 @@ class PackageResolver:
         target = self.cache_dir / f"{package.name}-{package.version}.tgz"
         if target.exists():
             manifest = parse_package_manifest(target)
-            return ResolvedPackage(package.name, package.version, package.source or _package_url(package), str(target), True, manifest)
+            return _resolved_package(package, target, True, manifest)
         source = package.source or _package_url(package)
         _copy_source(source, target)
         manifest = parse_package_manifest(target)
-        return ResolvedPackage(package.name, package.version, source, str(target), False, manifest)
+        return _resolved_package(package, target, False, manifest)
+
+
+def _resolved_package(
+    package: PackageConfig,
+    target: Path,
+    cached: bool,
+    manifest: PackageManifest | None,
+) -> ResolvedPackage:
+    if manifest is None:
+        raise PackageError(
+            f"Package {package.name}#{package.version} does not contain a valid package.json"
+        )
+    if manifest.name and manifest.name.casefold() != package.name.casefold():
+        raise PackageError(
+            f"Package manifest name {manifest.name!r} does not match requested package {package.name!r}"
+        )
+    if package.version != "latest" and manifest.version and manifest.version != package.version:
+        raise PackageError(
+            f"Package {package.name} manifest version {manifest.version!r} does not match requested "
+            f"version {package.version!r}"
+        )
+    _ensure_r4_manifest(manifest, f"{package.name}#{package.version}")
+    actual_version = manifest.version or package.version
+    digest = hashlib.sha256(target.read_bytes()).hexdigest()
+    return ResolvedPackage(
+        name=package.name,
+        version=actual_version,
+        source=package.source or _package_url(package),
+        path=str(target),
+        cached=cached,
+        manifest=manifest,
+        requested_version=package.version,
+        sha256=digest,
+    )
 
 
 def iter_package_resources(paths: Iterable[str], remote_sources: Iterable[str] = (), resource_types: set[str] | None = None) -> Iterable[dict[str, Any]]:
@@ -126,17 +322,20 @@ def iter_package_resources(paths: Iterable[str], remote_sources: Iterable[str] =
     for source in remote_sources:
         payload = _read_url(source, timeout=30)
         if payload is None:
-            continue
+            raise PackageError(f"Could not download required definition source {source}")
         try:
-            remote_resource = json.loads(payload.decode("utf-8"))
+            remote_resource = json.loads(payload.decode("utf-8-sig"))
         except (json.JSONDecodeError, UnicodeDecodeError):
             remote_resource = None
-        if _resource_type_matches(remote_resource, resource_types):
-            yield remote_resource
+        if isinstance(remote_resource, dict) and isinstance(remote_resource.get("resourceType"), str):
+            _validate_definition_resource(remote_resource, source)
+            if _resource_type_matches(remote_resource, resource_types):
+                yield remote_resource
             continue
         with tempfile.NamedTemporaryFile(suffix=".tgz") as tmp:
             tmp.write(payload)
             tmp.flush()
+            _validate_package_archive(Path(tmp.name), source)
             yield from _iter_tgz(Path(tmp.name), resource_types)
 
 
@@ -146,7 +345,7 @@ def iter_structure_definitions(paths: Iterable[str], remote_sources: Iterable[st
 
 def _iter_file(path: Path, resource_types: set[str] | None = None) -> Iterable[dict[str, Any]]:
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
     except (json.JSONDecodeError, OSError, UnicodeDecodeError):
         return
     if _resource_type_matches(data, resource_types):
@@ -162,11 +361,13 @@ def _iter_tgz(path: Path, resource_types: set[str] | None = None) -> Iterable[di
         for member in archive.getmembers():
             if not member.isfile() or not member.name.endswith(".json"):
                 continue
+            if Path(member.name).name.startswith("._"):
+                continue
             extracted = archive.extractfile(member)
             if extracted is None:
                 continue
             try:
-                data = json.loads(extracted.read().decode("utf-8"))
+                data = json.loads(extracted.read().decode("utf-8-sig"))
             except (json.JSONDecodeError, UnicodeDecodeError, OSError):
                 continue
             if _resource_type_matches(data, resource_types):
@@ -198,6 +399,13 @@ def _package_url(package: PackageConfig) -> str:
 
 
 def _copy_source(source: str, target: Path) -> None:
+    source_path = Path(source)
+    if source_path.is_file():
+        try:
+            shutil.copyfile(source_path, target)
+        except OSError as exc:
+            raise PackageError(f"Could not copy package source {source_path} to {target}: {exc}") from exc
+        return
     parsed = urlparse(source)
     if parsed.scheme in {"http", "https"}:
         payload = _read_url(source, timeout=60)
@@ -214,14 +422,7 @@ def _copy_source(source: str, target: Path) -> None:
         except OSError as exc:
             raise PackageError(f"Could not copy package source {source_path} to {target}: {exc}") from exc
         return
-    source_path = Path(source)
-    if source_path.is_file():
-        try:
-            shutil.copyfile(source_path, target)
-        except OSError as exc:
-            raise PackageError(f"Could not copy package source {source_path} to {target}: {exc}") from exc
-        return
-    if not parsed.scheme:
+    if not parsed.scheme or (len(parsed.scheme) == 1 and source[1:3] in {":\\", ":/"}):
         raise PackageError(f"Package source not found: {source}")
     payload = _read_url(source, timeout=60)
     if payload is None:

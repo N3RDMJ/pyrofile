@@ -4,10 +4,13 @@ import json
 import tarfile
 from pathlib import Path
 
+import pytest
+
 from pyrofile_validator.config import PackageConfig, ValidatorConfig
 from pyrofile_validator.core.engine import Validator
 from pyrofile_validator.evidence.drift import compare_reports
 from pyrofile_validator.evidence.store import EvidenceStore
+from pyrofile_validator.exceptions import PackageError
 from pyrofile_validator.models import Status
 from pyrofile_validator.profiles.package import PackageResolver
 from pyrofile_validator.reporting.output import operation_outcome
@@ -180,7 +183,9 @@ def test_json_report_format_and_evidence(tmp_path: Path) -> None:
     assert data["summary"]["totalResources"] == 1
     assert data["summary"]["resourcesByType"] == {"Patient": 1}
     assert data["summary"]["resourcesByProfile"] == {"http://example.org/fhir/StructureDefinition/patient-with-identifier": 1}
-    assert data["summary"]["statusByResourceType"] == {"Patient": {"PASS": 1, "WARN": 0, "FAIL": 0}}
+    assert data["summary"]["statusByResourceType"] == {
+        "Patient": {"PASS": 1, "WARN": 0, "INCOMPLETE": 0, "FAIL": 0}
+    }
     assert data["resources"][0]["reference"] == "Patient/pat-1"
     assert data["resources"][0]["profiles"] == ["http://example.org/fhir/StructureDefinition/patient-with-identifier"]
     assert data["resources"][0]["status"] == "PASS"
@@ -192,6 +197,67 @@ def test_json_report_format_and_evidence(tmp_path: Path) -> None:
     assert (run_dir / "inputs.json").exists()
     loaded = EvidenceStore.load_report(run_dir)
     assert loaded["runId"] == report.run_id
+
+
+def test_definition_material_changes_deterministic_hash(tmp_path: Path) -> None:
+    profile = tmp_path / "profile.json"
+    base = {
+        "resourceType": "StructureDefinition",
+        "url": "http://example.test/StructureDefinition/patient",
+        "type": "Patient",
+        "kind": "resource",
+        "derivation": "constraint",
+        "differential": {
+            "element": [
+                {"path": "Patient"},
+                {"path": "Patient.name", "min": 0, "max": "*", "type": [{"code": "HumanName"}]},
+            ]
+        },
+    }
+    profile.write_text(json.dumps(base), encoding="utf-8")
+    config = ValidatorConfig(local_package_paths=[str(profile)])
+    resource = {"resourceType": "Patient", "gender": "female"}
+    before = Validator(config).validate_resource(resource)
+    changed = json.loads(json.dumps(base))
+    changed["differential"]["element"][1]["min"] = 1
+    profile.write_text(json.dumps(changed), encoding="utf-8")
+
+    after = Validator(config).validate_resource(resource)
+
+    assert before.definition_source["identityHash"] != after.definition_source["identityHash"]
+    assert before.deterministic_hash != after.deterministic_hash
+
+
+def test_deterministic_hash_ignores_warm_terminology_cache_state(tmp_path: Path) -> None:
+    value_set_url = "http://example.test/ValueSet/local"
+    value_set = tmp_path / "ValueSet-local.json"
+    value_set.write_text(
+        json.dumps(
+            {
+                "resourceType": "ValueSet",
+                "url": value_set_url,
+                "compose": {
+                    "include": [
+                        {
+                            "system": "http://example.test/CodeSystem/local",
+                            "concept": [{"code": "a"}],
+                        }
+                    ]
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    validator = Validator(ValidatorConfig(local_package_paths=[str(value_set)]))
+    resource = {"resourceType": "Patient", "id": "same-input"}
+
+    cold = validator.validate_resource(resource)
+    assert validator.terminology.contains(value_set_url, "a") is True
+    warm = validator.validate_resource(resource)
+
+    assert cold.deterministic_hash == warm.deterministic_hash
+    assert cold.terminology["expandedPackageValueSets"] == 0
+    assert warm.terminology["expandedPackageValueSets"] == 0
 
 
 def test_report_groups_issues_by_resource_and_type() -> None:
@@ -236,6 +302,18 @@ def test_operation_outcome_includes_location_profile_and_precise_issue_type() ->
         "code": "http://example.test/StructureDefinition/patient",
         "display": "Validated profile",
     }
+
+
+def test_success_operation_outcome_is_valid_r4_and_has_one_information_issue() -> None:
+    report = Validator().validate_resource({"resourceType": "Patient", "gender": "female"})
+
+    outcome = operation_outcome(report)
+
+    assert len(outcome["issue"]) == 1
+    assert outcome["issue"][0]["severity"] == "information"
+    assert outcome["issue"][0]["code"] == "informational"
+    assert "expression" not in outcome["issue"][0]
+    assert Validator().validate_resource(outcome).status is Status.PASS
 
 
 def test_drift_comparison_detects_new_errors() -> None:
@@ -565,9 +643,21 @@ def test_tgz_package_loading_generates_complex_type_fields(tmp_path: Path) -> No
     }
     package_path = tmp_path / "mini-core.tgz"
     source = tmp_path / "StructureDefinition-Money.json"
+    manifest = tmp_path / "package.json"
     source.write_text(json.dumps(package_json), encoding="utf-8")
+    manifest.write_text(
+        json.dumps(
+            {
+                "name": "example.mini-core",
+                "version": "1.0.0",
+                "fhirVersions": ["4.0.1"],
+            }
+        ),
+        encoding="utf-8",
+    )
     with tarfile.open(package_path, "w:gz") as archive:
         archive.add(source, arcname="package/StructureDefinition-Money.json")
+        archive.add(manifest, arcname="package/package.json")
     validator = Validator(ValidatorConfig(local_package_paths=[str(package_path)]))
     assert validator.complex_type_fields["Money"]["value"] == (int, float)
 
@@ -917,9 +1007,21 @@ def test_configured_package_is_resolved_from_source_and_recorded(tmp_path: Path)
         ),
         encoding="utf-8",
     )
+    manifest = source_dir / "package.json"
+    manifest.write_text(
+        json.dumps(
+            {
+                "name": "example.bar",
+                "version": "1.0.0",
+                "fhirVersions": ["4.0.1"],
+            }
+        ),
+        encoding="utf-8",
+    )
     package_path = tmp_path / "example.bar-1.0.0.tgz"
     with tarfile.open(package_path, "w:gz") as archive:
         archive.add(structure_definition, arcname="package/StructureDefinition-Bar.json")
+        archive.add(manifest, arcname="package/package.json")
     config = ValidatorConfig(
         packages=[
             PackageConfig(
@@ -1020,7 +1122,7 @@ def test_profile_slicing_exists_discriminator(tmp_path: Path) -> None:
     assert any(issue.code == "profile.slice.cardinality.min" for issue in report.issues)
 
 
-def test_malformed_package_resources_are_skipped_without_crashing(tmp_path: Path) -> None:
+def test_malformed_local_definition_sources_fail_closed(tmp_path: Path) -> None:
     package_dir = tmp_path / "package"
     package_dir.mkdir()
     (package_dir / "not-json.json").write_text("{", encoding="utf-8")
@@ -1043,12 +1145,11 @@ def test_malformed_package_resources_are_skipped_without_crashing(tmp_path: Path
     bad_archive = tmp_path / "bad.tgz"
     bad_archive.write_bytes(b"not a gzip archive")
 
-    report = Validator(ValidatorConfig(local_package_paths=[str(package_dir), str(bad_archive)])).validate_resource(
-        {"resourceType": "Malformed", "status": "ok"}
-    )
+    with pytest.raises(PackageError, match="Invalid JSON definition source"):
+        Validator(ValidatorConfig(local_package_paths=[str(package_dir)]))
 
-    assert report.resource_count == 1
-    assert not any(issue.code == "json.invalid" for issue in report.issues)
+    with pytest.raises(PackageError, match="valid package.json"):
+        Validator(ValidatorConfig(local_package_paths=[str(bad_archive)]))
 
 
 def test_package_resource_definitions_load_on_first_use(tmp_path: Path) -> None:
@@ -1107,12 +1208,28 @@ def test_package_value_sets_expand_lazily_and_cache(tmp_path: Path) -> None:
     assert resolver.evidence()["loadedValueSets"] == 1
     assert resolver.evidence()["expandedPackageValueSets"] == 0
     assert resolver.contains("http://example.test/ValueSet/test", "a") is True
-    assert resolver.evidence()["expandedPackageValueSets"] == 2
+    assert resolver.evidence()["expandedPackageValueSets"] == 1
     assert resolver.contains("test", "missing") is False
-    assert resolver.evidence()["expandedPackageValueSets"] == 2
+    assert resolver.evidence()["expandedPackageValueSets"] == 1
 
 
 def test_package_download_retries_transient_failures(tmp_path: Path, monkeypatch) -> None:
+    manifest = tmp_path / "package.json"
+    manifest.write_text(
+        json.dumps(
+            {
+                "name": "example.retry",
+                "version": "1.0.0",
+                "fhirVersions": ["4.0.1"],
+            }
+        ),
+        encoding="utf-8",
+    )
+    fixture = tmp_path / "fixture.tgz"
+    with tarfile.open(fixture, "w:gz") as package:
+        package.add(manifest, arcname="package/package.json")
+    payload = fixture.read_bytes()
+
     class Response:
         def __enter__(self):
             return self
@@ -1121,7 +1238,7 @@ def test_package_download_retries_transient_failures(tmp_path: Path, monkeypatch
             return False
 
         def read(self) -> bytes:
-            return b"package bytes"
+            return payload
 
     calls = {"count": 0}
 
@@ -1136,7 +1253,7 @@ def test_package_download_retries_transient_failures(tmp_path: Path, monkeypatch
     resolved = PackageResolver(tmp_path).resolve(PackageConfig(name="example.retry", version="1.0.0"))
 
     assert calls["count"] == 3
-    assert Path(resolved.path).read_bytes() == b"package bytes"
+    assert Path(resolved.path).read_bytes() == payload
 
 
 def test_large_bundle_validation_smoke() -> None:
@@ -1223,7 +1340,14 @@ def test_transitive_dependency_resolution(tmp_path: Path) -> None:
         encoding="utf-8",
     )
     (base_dir / "package.json").write_text(
-        json.dumps({"name": "example.base", "version": "1.0.0", "dependencies": {}}),
+        json.dumps(
+            {
+                "name": "example.base",
+                "version": "1.0.0",
+                "fhirVersions": ["4.0.1"],
+                "dependencies": {},
+            }
+        ),
         encoding="utf-8",
     )
     base_tgz = tmp_path / "example.base-1.0.0.tgz"
@@ -1248,7 +1372,14 @@ def test_transitive_dependency_resolution(tmp_path: Path) -> None:
         encoding="utf-8",
     )
     (ig_dir / "package.json").write_text(
-        json.dumps({"name": "example.ig", "version": "2.0.0", "dependencies": {"example.base": "1.0.0"}}),
+        json.dumps(
+            {
+                "name": "example.ig",
+                "version": "2.0.0",
+                "fhirVersions": ["4.0.1"],
+                "dependencies": {"example.base": "1.0.0"},
+            }
+        ),
         encoding="utf-8",
     )
     ig_tgz = tmp_path / "example.ig-2.0.0.tgz"

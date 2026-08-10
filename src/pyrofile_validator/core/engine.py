@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 from collections import Counter
+from copy import deepcopy
 from datetime import datetime, timezone
+from importlib.metadata import version as distribution_version
+import platform
 from pathlib import Path
 from collections.abc import Callable
 from typing import Any
@@ -11,13 +14,20 @@ from uuid import uuid4
 
 from pyrofile_validator import __version__
 from pyrofile_validator.config import ValidatorConfig
-from pyrofile_validator.core.definitions import R4_RESOURCES, ElementDef, r4_all_resource_types, r4_resource_def
+from pyrofile_validator.core.definitions import (
+    COMPLEX_TYPE_ELEMENTS,
+    R4_CORE_PACKAGE,
+    R4_RESOURCES,
+    ElementDef,
+    r4_all_resource_types,
+    r4_resource_def,
+)
 from pyrofile_validator.core.fhirpath import backend_name, evaluate
 from pyrofile_validator.core.util import DATE_RE, DATETIME_RE, FHIR_REF_RE, ID_RE, INSTANT_RE, file_sha256, iter_json_files, load_json_file, resource_key, stable_hash, values_at_path
 from pyrofile_validator.models import ResourceValidationSummary, Severity, Status, ValidationIssue, ValidationReport
 from pyrofile_validator.observability import get_logger
 from pyrofile_validator.profiles.loader import ProfileRegistry
-from pyrofile_validator.profiles.package import PackageResolver
+from pyrofile_validator.profiles.package import PackageResolver, validate_definition_sources
 from pyrofile_validator.profiles.specification import PRIMITIVE_TYPES, SpecificationDefinitions, merged_complex_types
 from pyrofile_validator.rules.custom import CustomRuleRunner
 from pyrofile_validator.terminology.resolver import TerminologyResolver
@@ -191,7 +201,12 @@ class Validator:
         reference_origin: str | None = None,
         max_external_references: int = 20,
     ):
-        self.config = config or ValidatorConfig()
+        self.config = deepcopy(config) if config is not None else ValidatorConfig()
+        config_errors = self.config.validate()
+        if config_errors:
+            from pyrofile_validator.exceptions import ConfigError
+
+            raise ConfigError("Invalid validator configuration: " + " ".join(config_errors))
         self.backend = backend or self.config.backend
         if self.backend not in {"native", "hl7"}:
             from pyrofile_validator.exceptions import ConfigError
@@ -207,8 +222,20 @@ class Validator:
         self._external_reference_count = 0
         self._active_reference_origin: str | None = reference_origin
         self.resolved_packages = PackageResolver(self.config.package_cache_dir).resolve_with_dependencies(self.config.packages)
+        for package in self.resolved_packages:
+            versions = package.manifest.fhir_versions if package.manifest else ()
+            if versions and not any(item in {"4.0", "4.0.0", "4.0.1", "R4"} for item in versions):
+                from pyrofile_validator.exceptions import PackageError
+
+                raise PackageError(
+                    f"Package {package.name}#{package.version} targets FHIR {', '.join(versions)}, not R4/4.0.1"
+                )
         package_paths = [package.path for package in self.resolved_packages]
         all_local_package_paths = [*package_paths, *self.config.local_package_paths]
+        validate_definition_sources(
+            all_local_package_paths,
+            self.config.remote_package_sources,
+        )
         self.profile_registry = ProfileRegistry()
         self.profile_registry.load_paths(all_local_package_paths)
         self.profile_registry.load_remote_sources(self.config.remote_package_sources)
@@ -216,7 +243,10 @@ class Validator:
         self.specification = specification
         self.resource_definitions = {**R4_RESOURCES, **specification.resources}
         self.complex_type_fields = merged_complex_types(specification.complex_types)
-        self.complex_type_elements = specification.complex_type_elements
+        self.complex_type_elements = {
+            **COMPLEX_TYPE_ELEMENTS,
+            **specification.complex_type_elements,
+        }
         self.loaded_structure_definitions = specification.loaded_structure_definitions
         self.merged_snapshots = specification.merged_snapshots + self.profile_registry.merged_snapshots
         remote_terminology = terminology_service
@@ -243,6 +273,8 @@ class Validator:
         )
         self.ig_global_profiles = _extract_ig_globals(all_local_package_paths)
         self.custom_rules = CustomRuleRunner(self.config.custom_rules)
+        self._initial_config_snapshot = deepcopy(self.config.to_dict())
+        self._initial_backend = self.backend
         logger.info(
             "validator initialized",
             extra={
@@ -263,6 +295,8 @@ class Validator:
         input_source: str = "files",
         reference_file_paths: list[Path] | None = None,
     ) -> ValidationReport:
+        self._ensure_configuration_unchanged()
+        self.terminology.start_run()
         if self.backend == "hl7":
             return self._validate_files_with_hl7(file_paths, input_source)
         issues: list[ValidationIssue] = []
@@ -347,6 +381,8 @@ class Validator:
         return index
 
     def validate_resource(self, resource: dict[str, Any], input_source: str = "memory") -> ValidationReport:
+        self._ensure_configuration_unchanged()
+        self.terminology.start_run()
         if self.backend == "hl7":
             from pyrofile_validator.hl7_backend import Hl7ValidatorBackend
 
@@ -371,6 +407,7 @@ class Validator:
     def scan_server(self, base_url: str) -> ValidationReport:
         from pyrofile_validator.api import ApiScanOptions, _scan_api_with_validator
 
+        self._ensure_configuration_unchanged()
         options = ApiScanOptions(
             resource_types=tuple(self.config.scan_resource_types) if self.config.scan_resource_types else None
         )
@@ -635,7 +672,7 @@ class Validator:
             issues.append(ValidationIssue(Severity.ERROR, "cardinality.max", f"{path} must not repeat", resource_type, resource_id, path, source="structure"))
         if element.min > 0 and len(values) < element.min:
             issues.append(ValidationIssue(Severity.ERROR, "cardinality.min", f"{path} requires at least {element.min} value(s)", resource_type, resource_id, path, source="structure"))
-        if element.modifier and value:
+        if element.modifier and path.endswith("modifierExtension") and value:
             issues.append(ValidationIssue(Severity.WARNING, "modifierExtension.present", "modifierExtension is present and must be reviewed by consumers", resource_type, resource_id, path, source="metadata"))
         for idx, item in enumerate(values):
             item_path = f"{path}[{idx}]" if isinstance(value, list) else path
@@ -1563,19 +1600,79 @@ class Validator:
         input_payloads: list[Any],
         input_hashes: dict[str, str],
     ) -> ValidationReport:
+        terminology_evidence = self.terminology.evidence()
+        unresolved = terminology_evidence.get("unresolved", [])
+        if isinstance(unresolved, list):
+            for canonical in unresolved:
+                issues.append(
+                    ValidationIssue(
+                        Severity.WARNING,
+                        "terminology.unresolved",
+                        f"Terminology {canonical} could not be resolved; validation is incomplete.",
+                        diagnostics="Configure a package-backed or remote terminology service, use strict mode, or explicitly ignore this canonical.",
+                        source="terminology",
+                    )
+                )
         issues = [self._apply_severity_policy(issue) for issue in issues]
         issues = sorted(issues, key=lambda issue: issue.fingerprint())
         errors = any(issue.severity is Severity.ERROR for issue in issues)
         warnings = any(issue.severity is Severity.WARNING for issue in issues)
-        status = Status.FAIL if errors else Status.WARN if warnings else Status.PASS
+        validation_complete = not bool(unresolved)
+        status = (
+            Status.FAIL
+            if errors
+            else Status.INCOMPLETE
+            if not validation_complete
+            else Status.WARN
+            if warnings
+            else Status.PASS
+        )
+        package_identities = [
+            {
+                "name": package.name,
+                "version": package.version,
+                "requestedVersion": package.requested_version or package.version,
+                "sha256": package.sha256,
+                "fhirVersions": list(package.manifest.fhir_versions) if package.manifest else [],
+            }
+            for package in self.resolved_packages
+        ]
+        runtime_identity = {
+            "python": platform.python_version(),
+            "dependencies": {"fhirpathpy": distribution_version("fhirpathpy")},
+        }
+        backend_identity: dict[str, Any] = {"name": self.backend, "version": __version__}
+        if self.backend == "hl7":
+            from pyrofile_validator.hl7_backend import HL7_VALIDATOR_SHA256, HL7_VALIDATOR_VERSION
+
+            backend_identity = {
+                "name": "hl7",
+                "version": HL7_VALIDATOR_VERSION,
+                "expectedJarSha256": HL7_VALIDATOR_SHA256,
+            }
+        definition_identity = {
+            "core": R4_CORE_PACKAGE,
+            "packages": package_identities,
+            "additionalStructureDefinitionsHash": self.specification.definition_hash,
+            "terminologyDefinitionsHash": terminology_evidence.get("definitionHash"),
+        }
         definition_source = {
-            "mode": "package" if self.loaded_structure_definitions else "builtin",
+            "mode": "package" if self.loaded_structure_definitions else "bundled-r4-core",
+            "corePackage": R4_CORE_PACKAGE,
             "loadedStructureDefinitions": self.loaded_structure_definitions,
+            "bundledStructureDefinitions": len(R4_RESOURCES),
             "mergedSnapshots": self.merged_snapshots,
             "resourceDefinitions": len(self.resource_definitions),
             "complexTypeDefinitions": len(self.complex_type_fields),
             "fhirPathBackend": backend_name(),
             "packages": [package.to_dict() for package in self.resolved_packages],
+            "identityHash": stable_hash(definition_identity),
+        }
+        validation_identity = {
+            "definitions": definition_identity,
+            "terminology": self.terminology.identity(),
+            "backend": backend_identity,
+            "runtime": runtime_identity,
         }
         report = ValidationReport(
             run_id=str(uuid4()),
@@ -1586,8 +1683,8 @@ class Validator:
             resource_count=len(resources),
             configured_profiles=self.config.profiles,
             configured_igs=self.config.enabled_igs,
-            terminology=self.terminology.evidence(),
-            deterministic_hash=stable_hash(input_payloads, self.config.to_dict()),
+            terminology=terminology_evidence,
+            deterministic_hash=stable_hash(input_payloads, self.config.to_dict(), validation_identity),
             definition_source=definition_source,
             config_snapshot=self.config.to_dict(),
             input_hashes=input_hashes,
@@ -1597,9 +1694,10 @@ class Validator:
                 "validatorCommand": None,
             },
             issues=issues,
-            resources=self._resource_summaries(resources, issues),
+            resources=self._resource_summaries(resources, issues, validation_complete),
             status=status,
-            backend={"name": self.backend, "version": __version__ if self.backend == "native" else None},
+            validation_complete=validation_complete,
+            backend={**backend_identity, "runtime": runtime_identity},
         )
         logger.debug(
             "validation report built",
@@ -1615,17 +1713,41 @@ class Validator:
         )
         return report
 
-    def _resource_summaries(self, resources: list[dict[str, Any]], issues: list[ValidationIssue]) -> list[ResourceValidationSummary]:
+    def _resource_summaries(
+        self,
+        resources: list[dict[str, Any]],
+        issues: list[ValidationIssue],
+        validation_complete: bool,
+    ) -> list[ResourceValidationSummary]:
         return [
-            self._resource_summary(index, resource, self._issues_for_resource(resource, issues))
+            self._resource_summary(
+                index,
+                resource,
+                self._issues_for_resource(resource, issues),
+                validation_complete,
+            )
             for index, resource in enumerate(resources)
         ]
 
-    def _resource_summary(self, index: int, resource: dict[str, Any], issues: list[ValidationIssue]) -> ResourceValidationSummary:
+    def _resource_summary(
+        self,
+        index: int,
+        resource: dict[str, Any],
+        issues: list[ValidationIssue],
+        validation_complete: bool,
+    ) -> ResourceValidationSummary:
         error_count = sum(1 for issue in issues if issue.severity is Severity.ERROR)
         warning_count = sum(1 for issue in issues if issue.severity is Severity.WARNING)
         information_count = sum(1 for issue in issues if issue.severity is Severity.INFORMATION)
-        status = Status.FAIL if error_count else Status.WARN if warning_count else Status.PASS
+        status = (
+            Status.FAIL
+            if error_count
+            else Status.INCOMPLETE
+            if not validation_complete
+            else Status.WARN
+            if warning_count
+            else Status.PASS
+        )
         return ResourceValidationSummary(
             index=index,
             resource_type=resource.get("resourceType") if isinstance(resource.get("resourceType"), str) else None,
@@ -1657,6 +1779,17 @@ class Validator:
         if isinstance(resource_type, str):
             profiles.extend(self.config.profiles.get(resource_type, []))
         return list(dict.fromkeys(profiles))
+
+    def _ensure_configuration_unchanged(self) -> None:
+        from pyrofile_validator.exceptions import ConfigError
+
+        if self.config.to_dict() != self._initial_config_snapshot or self.backend != self._initial_backend:
+            raise ConfigError(
+                "Validator configuration changed after initialization; create a new Validator instance."
+            )
+        errors = self.config.validate()
+        if errors:
+            raise ConfigError("Invalid validator configuration: " + " ".join(errors))
 
     def _check_vital_signs_magic_codes(self, resource: dict[str, Any], resource_type: str) -> list[ValidationIssue]:
         if resource_type != "Observation":

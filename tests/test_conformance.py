@@ -23,6 +23,34 @@ def test_conformance_harness_reports_pass_rate(tmp_path: Path) -> None:
     assert result["passRate"] == 1.0
 
 
+def test_conformance_never_normalizes_incomplete_to_pass(tmp_path: Path) -> None:
+    (tmp_path / "incomplete.json").write_text(
+        json.dumps(
+            {
+                "expected": "PASS",
+                "resource": {
+                    "resourceType": "Observation",
+                    "status": "final",
+                    "code": {
+                        "coding": [
+                            {
+                                "system": "https://terminology.example.test/codes",
+                                "code": "unknown",
+                            }
+                        ]
+                    },
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    result = run_conformance_cases(tmp_path)
+
+    assert result["failed"] == 1
+    assert result["results"][0]["actual"] == "INCOMPLETE"
+
+
 def test_cli_conformance_exit_code(tmp_path: Path) -> None:
     (tmp_path / "case.json").write_text(
         json.dumps({"expectedStatus": "PASS", "resource": {"resourceType": "Patient", "id": "bad id"}}),

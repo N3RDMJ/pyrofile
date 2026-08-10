@@ -42,7 +42,7 @@ def agent_report(report: ValidationReport, evidence_path: str | None = None, max
     payload = {
         "schemaVersion": "pyrofile.agent-output.v1",
         "status": report.status.value,
-        "exitCode": 1 if report.status.value == "FAIL" else 0,
+        "exitCode": 1 if report.status.value == "FAIL" else 2 if report.status.value == "INCOMPLETE" else 0,
         "runId": report.run_id,
         "evidencePath": evidence_path,
         "counts": data["counts"],
@@ -105,27 +105,37 @@ def ci_summary(report: ValidationReport) -> str:
 
 
 def operation_outcome(report: ValidationReport) -> dict[str, Any]:
+    issues = report.issues or [
+        ValidationIssue(
+            Severity.INFORMATION,
+            "validation.success",
+            "Validation completed without issues.",
+            source="pyrofile",
+        )
+    ]
     return {
         "resourceType": "OperationOutcome",
         "id": report.run_id,
-        "issue": [_outcome_issue(issue) for issue in report.issues],
+        "issue": [_outcome_issue(issue) for issue in issues],
     }
 
 
 def _outcome_issue(issue: ValidationIssue) -> dict[str, Any]:
-    outcome_issue = {
+    outcome_issue: dict[str, Any] = {
         "severity": issue.severity.value,
         "code": _issue_type(issue),
         "diagnostics": issue.diagnostics or issue.message,
         "details": _issue_details(issue),
-        "expression": [issue.path] if issue.path else [],
     }
     if issue.path:
+        outcome_issue["expression"] = [issue.path]
         outcome_issue["location"] = [_xpath_location(issue.path)]
     return outcome_issue
 
 
 def _issue_details(issue: ValidationIssue) -> dict[str, Any]:
+    if issue.code == "validation.success":
+        return {"text": issue.message}
     coding = [{"system": "https://pyrofile.local/rules", "code": issue.code, "display": issue.message}]
     text = issue.message
     if issue.profile:
@@ -135,6 +145,8 @@ def _issue_details(issue: ValidationIssue) -> dict[str, Any]:
 
 
 def _issue_type(issue: ValidationIssue) -> str:
+    if issue.code == "validation.success":
+        return "informational"
     if issue.code.startswith("json."):
         return "structure"
     if issue.code.startswith(("datatype.", "choice.", "contained.")):

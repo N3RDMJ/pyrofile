@@ -3,9 +3,69 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+
 from pyrofile_validator import Validator
 from pyrofile_validator.config import ValidatorConfig
+from pyrofile_validator.exceptions import ConfigError
+from pyrofile_validator.models import Status
 from pyrofile_validator.profiles.loader import ProfileRegistry
+
+
+def test_builtin_definitions_are_exact_r4_not_r4b() -> None:
+    validator = Validator()
+
+    citation = validator.validate_resource({"resourceType": "Citation", "status": "active"})
+    patient = validator.validate_resource({"resourceType": "Patient", "gender": "female"})
+
+    assert citation.status is Status.FAIL
+    assert "resourceType.unknown" in {issue.code for issue in citation.errors}
+    assert patient.definition_source["corePackage"]["name"] == "hl7.fhir.r4.core"
+    assert patient.definition_source["corePackage"]["version"] == "4.0.1"
+    assert patient.definition_source["corePackage"]["sha256"]
+
+
+def test_public_validator_api_rejects_unsupported_fhir_version() -> None:
+    with pytest.raises(ConfigError, match="Only FHIR R4/4.0.1"):
+        Validator(ValidatorConfig(fhir_version="R5"))
+
+
+def test_unresolved_terminology_is_explicitly_incomplete() -> None:
+    report = Validator().validate_resource(
+        {
+            "resourceType": "Observation",
+            "status": "final",
+            "code": {
+                "coding": [
+                    {"system": "https://terminology.example.test/codes", "code": "unknown"}
+                ]
+            },
+        }
+    )
+
+    assert report.status is Status.INCOMPLETE
+    assert report.validation_complete is False
+    assert report.to_dict()["validationComplete"] is False
+    assert "terminology.unresolved" in {issue.code for issue in report.issues}
+    assert report.resources[0].status is Status.INCOMPLETE
+    assert report.to_dict()["summary"]["statusByResourceType"]["Observation"] == {
+        "PASS": 0,
+        "WARN": 0,
+        "INCOMPLETE": 1,
+        "FAIL": 0,
+    }
+
+
+def test_validator_configuration_cannot_change_after_initialization() -> None:
+    original = ValidatorConfig()
+    validator = Validator(original)
+
+    original.fhir_version = "R5"
+    assert validator.validate_resource({"resourceType": "Patient"}).fhir_version == "4.0.1"
+
+    validator.config.fhir_version = "R5"
+    with pytest.raises(ConfigError, match="changed after initialization"):
+        validator.validate_resource({"resourceType": "Patient"})
 
 
 def test_profile_registry_resolves_exact_canonical_version(tmp_path: Path) -> None:

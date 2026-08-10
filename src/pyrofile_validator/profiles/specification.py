@@ -6,6 +6,7 @@ from typing import Any
 from pyrofile_validator.core.definitions import COMMON_ELEMENTS, COMPLEX_TYPE_FIELDS, ElementDef, ResourceDef
 from pyrofile_validator.profiles.package import iter_structure_definitions
 from pyrofile_validator.profiles.snapshot import SnapshotResolver
+from pyrofile_validator.core.util import stable_hash
 
 
 PRIMITIVE_TYPES = {
@@ -62,6 +63,7 @@ class SpecificationDefinitions:
     complex_type_elements: dict[str, dict[str, ElementDef]] = field(default_factory=dict)
     loaded_structure_definitions: int = 0
     merged_snapshots: int = 0
+    definition_hash: str = ""
     _resource_structure_definitions: dict[str, dict[str, Any]] = field(default_factory=dict)
     _resolver: SnapshotResolver | None = None
 
@@ -69,6 +71,7 @@ class SpecificationDefinitions:
     def load(cls, paths: list[str], remote_sources: list[str]) -> "SpecificationDefinitions":
         definitions = cls()
         structure_definitions = list(iter_structure_definitions(paths, remote_sources))
+        definitions.definition_hash = stable_hash(structure_definitions)
         resolver = SnapshotResolver(structure_definitions)
         definitions._resolver = resolver
         deferred_complex_types: dict[str, dict[str, Any]] = {}

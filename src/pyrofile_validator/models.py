@@ -14,6 +14,7 @@ class Severity(str, Enum):
 class Status(str, Enum):
     PASS = "PASS"
     WARN = "WARN"
+    INCOMPLETE = "INCOMPLETE"
     FAIL = "FAIL"
 
 
@@ -162,6 +163,7 @@ class ValidationReport:
     issues: list[ValidationIssue] = field(default_factory=list)
     resources: list[ResourceValidationSummary] = field(default_factory=list)
     status: Status = Status.PASS
+    validation_complete: bool = True
     api_scan: ApiScanSummary | None = None
     backend: dict[str, Any] = field(default_factory=lambda: {"name": "native"})
 
@@ -201,6 +203,7 @@ class ValidationReport:
             },
             "summary": self._summary(resources),
             "status": self.status.value,
+            "validationComplete": self.validation_complete,
             "deterministicHash": self.deterministic_hash,
             "resources": resources,
             "issues": [issue.to_dict() for issue in self.issues],
@@ -216,7 +219,9 @@ class ValidationReport:
         for resource in resources:
             resource_type = resource.get("resourceType") or "unknown"
             by_type[resource_type] = by_type.get(resource_type, 0) + 1
-            status_counts = status_by_resource_type.setdefault(resource_type, {"PASS": 0, "WARN": 0, "FAIL": 0})
+            status_counts = status_by_resource_type.setdefault(
+                resource_type, {"PASS": 0, "WARN": 0, "INCOMPLETE": 0, "FAIL": 0}
+            )
             status = str(resource.get("status", "PASS"))
             status_counts[status] = status_counts.get(status, 0) + 1
             for profile in resource.get("profiles", []):

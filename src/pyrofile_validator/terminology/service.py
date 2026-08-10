@@ -155,6 +155,9 @@ class FhirTerminologyService:
             "circuitOpen": self._circuit_is_open(),
         }
 
+    def start_run(self) -> None:
+        self._events.clear()
+
     def _request(
         self,
         operation: str,

@@ -52,6 +52,12 @@ RULES: dict[str, dict[str, Any]] = {
         "skill": "terminology",
         "hint": "Use a code from the required ValueSet, or update local terminology/package configuration if the code is valid.",
     },
+    "terminology.unresolved": {
+        "category": "terminology",
+        "repairability": "configuration",
+        "skill": "terminology",
+        "hint": "Load the required terminology package, configure a terminology endpoint, or explicitly ignore the canonical when that is intentional.",
+    },
     "profile.unknown": {
         "category": "profile",
         "repairability": "configuration",

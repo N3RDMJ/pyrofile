@@ -1,0 +1,22 @@
+name: Feature request
+description: Propose a scoped validator, evidence, or integration capability.
+title: "[feature] "
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem and FHIR workflow
+      description: Explain the concrete workflow and why existing behavior is insufficient.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behavior
+    validations:
+      required: true
+  - type: textarea
+    id: standard
+    attributes:
+      label: Relevant FHIR version, IG, canonical, or specification link

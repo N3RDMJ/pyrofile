@@ -121,6 +121,8 @@ def _case_resource(data: Any, case_path: Path) -> tuple[dict[str, Any], Path]:
 def _normalize(status: Status) -> str:
     if status is Status.FAIL:
         return "FAIL"
+    if status is Status.INCOMPLETE:
+        return "INCOMPLETE"
     return "PASS"
 
 

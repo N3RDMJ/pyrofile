@@ -5,6 +5,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from zipfile import ZipFile
 
 
 def test_pyproject_declares_package_metadata() -> None:
@@ -12,6 +13,7 @@ def test_pyproject_declares_package_metadata() -> None:
     pyproject = (root / "pyproject.toml").read_text(encoding="utf-8")
     assert 'name = "pyrofile-validator"' in pyproject
     assert "pyrofile_validator.__version__" in pyproject
+    assert "fhir.resources" not in pyproject
     assert (root / "LICENSE").is_file()
     assert (root / "src" / "pyrofile_validator" / "py.typed").is_file()
 
@@ -37,3 +39,5 @@ def test_wheel_builds_from_source_tree(tmp_path: Path) -> None:
     sdist = list(dist_dir.glob("pyrofile_validator-*.tar.gz"))
     assert wheels
     assert sdist
+    with ZipFile(wheels[0]) as wheel:
+        assert "pyrofile_validator/packs/r4-core-4.0.1.json" in wheel.namelist()

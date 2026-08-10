@@ -156,6 +156,105 @@ def test_hl7_manifest_fetches_declared_canonical_profiles(tmp_path: Path, monkey
     assert report["passed"] == 1
 
 
+def test_native_exception_is_never_counted_as_oracle_match(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    validator_dir = tmp_path / "validator"
+    outcome_dir = validator_dir / "outcomes" / "java"
+    outcome_dir.mkdir(parents=True)
+    (validator_dir / "manifest.json").write_text(
+        json.dumps(
+            {
+                "test-cases": [
+                    {
+                        "name": "native-crash",
+                        "file": "patient.json",
+                        "version": "4.0",
+                        "module": "profile",
+                        "java": "java/outcome.json",
+                    }
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    (validator_dir / "patient.json").write_text(
+        json.dumps({"resourceType": "Patient"}), encoding="utf-8"
+    )
+    (outcome_dir / "outcome.json").write_text(
+        json.dumps(
+            {
+                "resourceType": "OperationOutcome",
+                "issue": [{"severity": "error", "code": "invalid"}],
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        "pyrofile_validator.parity.hl7_runner.Validator.validate_resource",
+        lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError("native crashed")),
+    )
+
+    report = run_hl7_test_cases(tmp_path, tmp_path / "package-cache")
+
+    assert report["passed"] == 0
+    assert report["failed"] == 1
+    assert report["errors"] == 1
+    assert report["cases"][0]["matched"] is False
+    assert report["cases"][0]["nativeStatus"] == "ERROR"
+    assert report["coverageMatrix"]["dimensions"]["backend"]["native"]["errors"] == 1
+
+
+def test_native_incomplete_is_never_counted_as_oracle_pass(tmp_path: Path) -> None:
+    validator_dir = tmp_path / "validator"
+    outcome_dir = validator_dir / "outcomes" / "java"
+    outcome_dir.mkdir(parents=True)
+    (validator_dir / "manifest.json").write_text(
+        json.dumps(
+            {
+                "test-cases": [
+                    {
+                        "name": "unresolved-terminology",
+                        "file": "observation.json",
+                        "version": "4.0",
+                        "module": "profile",
+                        "validateContains": "IGNORE",
+                        "java": "java/outcome.json",
+                    }
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    (validator_dir / "observation.json").write_text(
+        json.dumps(
+            {
+                "resourceType": "Observation",
+                "status": "final",
+                "code": {
+                    "coding": [
+                        {"system": "https://terminology.example.test/codes", "code": "x"}
+                    ]
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    (outcome_dir / "outcome.json").write_text(
+        json.dumps({"resourceType": "OperationOutcome", "issue": []}), encoding="utf-8"
+    )
+
+    report = run_hl7_test_cases(tmp_path, tmp_path / "package-cache")
+
+    assert report["passed"] == 0
+    assert report["failed"] == 1
+    assert report["cases"][0]["matched"] is False
+    assert report["cases"][0]["nativeStatus"] == "INCOMPLETE"
+    assert report["validatorIdentity"]["version"]
+    assert report["validatorIdentity"]["sourceHash"]
+    assert report["validatorIdentity"]["python"]
+
+
 @pytest.mark.parametrize(
     "case_id",
     [c.id for c in load_corpus(CORPUS_DIR)],

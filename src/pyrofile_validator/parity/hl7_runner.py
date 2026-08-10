@@ -1,12 +1,17 @@
 from __future__ import annotations
 
+import hashlib
 import json
+import platform
 from collections.abc import Mapping
+from importlib.metadata import version as distribution_version
 from pathlib import Path
 from typing import Any
 
+from pyrofile_validator import __version__
 from pyrofile_validator.config import ValidatorConfig
 from pyrofile_validator.core.engine import Validator
+from pyrofile_validator.exceptions import PackageError
 from pyrofile_validator.models import Severity
 
 
@@ -77,7 +82,7 @@ def _build_validator_for_case(
         config_data["packages"] = npm_packages
 
     if local_paths:
-        config_data["localPackagePaths"] = list(set(local_paths))
+        config_data["localPackagePaths"] = list(dict.fromkeys(local_paths))
     if remote_profiles:
         config_data["remotePackageSources"] = remote_profiles
 
@@ -191,19 +196,28 @@ def run_hl7_test_cases(
                 main_type = resource.get("resourceType", "")
                 issues = [i for i in issues if i.path and i.path.startswith(main_type)]
             pyf_has_error = any(i.severity is Severity.ERROR for i in issues)
-            pyf_status = "FAIL" if pyf_has_error else "PASS"
+            pyf_incomplete = not report.validation_complete
+            pyf_status = "FAIL" if pyf_has_error else "INCOMPLETE" if pyf_incomplete else "PASS"
+        except PackageError as exc:
+            skipped += 1
+            case_results.append(
+                _case_result(
+                    case,
+                    "skipped",
+                    reason=f"required-package-unavailable:{exc}",
+                    oracle_status=hapi_status,
+                    oracle_issues=_normalized_oracle_issues(hapi_issues),
+                )
+            )
+            continue
         except Exception as exc:
             error_list.append({"name": case["name"], "module": module, "error": str(exc)})
-            if hapi_status == "FAIL":
-                passed += 1
-            else:
-                failed += 1
-                fn_list.append({"name": case["name"], "module": module, "expected": hapi_status, "got": "ERROR", "issues": str(exc)[:100]})
+            failed += 1
             case_results.append(
                 _case_result(
                     case,
                     "evaluated",
-                    matched=hapi_status == "FAIL",
+                    matched=False,
                     native_status="ERROR",
                     oracle_status=hapi_status,
                     reason="native-execution-error",
@@ -241,6 +255,7 @@ def run_hl7_test_cases(
     agreement = round(passed / total * 100, 1) if total else 0.0
 
     return {
+        "validatorIdentity": _validator_identity(),
         "total": total,
         "passed": passed,
         "failed": failed,
@@ -254,6 +269,31 @@ def run_hl7_test_cases(
         "coverageMatrix": _coverage_matrix(case_results),
         "cases": case_results,
     }
+
+
+def _validator_identity() -> dict[str, Any]:
+    return {
+        "version": __version__,
+        "sourceHash": _validator_source_hash(),
+        "python": platform.python_version(),
+        "dependencies": {"fhirpathpy": distribution_version("fhirpathpy")},
+    }
+
+
+def _validator_source_hash() -> str:
+    package_root = Path(__file__).resolve().parents[1]
+    digest = hashlib.sha256()
+    included_suffixes = {".py", ".json", ".sha256"}
+    for path in sorted(
+        candidate
+        for candidate in package_root.rglob("*")
+        if candidate.is_file() and candidate.suffix in included_suffixes
+    ):
+        digest.update(path.relative_to(package_root).as_posix().encode("utf-8"))
+        digest.update(b"\0")
+        digest.update(path.read_bytes())
+        digest.update(b"\0")
+    return digest.hexdigest()
 
 
 def _declared_profiles(resource: dict[str, Any]) -> list[str]:
@@ -470,10 +510,15 @@ def _coverage_matrix(case_results: list[dict[str, Any]]) -> dict[str, Any]:
         summary: dict[str, dict[str, int]] = {}
         for row in rows:
             value = str(row[dimension])
-            counts = summary.setdefault(value, {"evaluated": 0, "skipped": 0, "matched": 0, "mismatched": 0})
+            counts = summary.setdefault(
+                value,
+                {"evaluated": 0, "skipped": 0, "matched": 0, "mismatched": 0, "errors": 0},
+            )
             counts[str(row["evaluation"])] += 1
             if row["evaluation"] == "evaluated":
                 counts["matched" if row["matched"] else "mismatched"] += 1
+                if row["status"] == "ERROR":
+                    counts["errors"] += 1
         dimensions[dimension] = dict(sorted(summary.items()))
     return {"schemaVersion": "1", "dimensions": dimensions, "rows": rows}
 

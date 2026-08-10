@@ -57,8 +57,20 @@ def test_cli_package_fetch(tmp_path: Path) -> None:
         ),
         encoding="utf-8",
     )
+    manifest = tmp_path / "package.json"
+    manifest.write_text(
+        json.dumps(
+            {
+                "name": "example.fetch",
+                "version": "1.0.0",
+                "fhirVersions": ["4.0.1"],
+            }
+        ),
+        encoding="utf-8",
+    )
     with tarfile.open(package, "w:gz") as archive:
         archive.add(resource, arcname="package/StructureDefinition-FetchTest.json")
+        archive.add(manifest, arcname="package/package.json")
     config = tmp_path / "pyrofile.json"
     config.write_text(
         json.dumps(
@@ -89,6 +101,34 @@ def test_cli_agent_output_is_machine_readable(tmp_path: Path, capsys) -> None:
     assert output["topIssues"][0]["fingerprint"]
     assert output["topIssues"][0]["rule"]["skill"]
     assert Path(output["evidencePath"], "manifest.json").exists()
+
+
+def test_cli_can_disable_evidence_for_phi_sensitive_runs(tmp_path: Path, capsys) -> None:
+    resource = tmp_path / "patient.json"
+    evidence = tmp_path / "evidence"
+    config = tmp_path / "pyrofile.json"
+    resource.write_text(
+        json.dumps({"resourceType": "Patient", "gender": "female"}), encoding="utf-8"
+    )
+    config.write_text(
+        json.dumps({"evidenceOutputDir": str(evidence)}), encoding="utf-8"
+    )
+
+    assert main(["file", str(resource), "-c", str(config), "--no-evidence"]) == 0
+
+    assert not evidence.exists()
+    assert "Evidence:" not in capsys.readouterr().out
+
+
+def test_no_evidence_rejects_persistent_output_flags(tmp_path: Path, capsys) -> None:
+    resource = tmp_path / "patient.json"
+    output = tmp_path / "report.json"
+    resource.write_text(json.dumps({"resourceType": "Patient"}), encoding="utf-8")
+
+    assert main(["file", str(resource), "--no-evidence", "--json-output", str(output)]) == 2
+
+    assert not output.exists()
+    assert "cannot be combined" in capsys.readouterr().out
 
 
 def test_cli_changed_from_validates_only_changed_files(tmp_path: Path) -> None:

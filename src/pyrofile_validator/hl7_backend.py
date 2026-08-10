@@ -7,7 +7,7 @@ import re
 import shutil
 import subprocess
 import tempfile
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from time import monotonic
 from typing import Any, cast
@@ -172,7 +172,18 @@ class Hl7ValidatorBackend:
                 raise BackendError(f"HL7 Validator produced malformed JSON output: {exc}") from exc
         if not isinstance(outcome, dict) or outcome.get("resourceType") != "OperationOutcome":
             raise BackendError("HL7 Validator output is not a FHIR OperationOutcome")
-        issues = _map_operation_outcome(outcome)
+        resource_type = (
+            resource.get("resourceType") if isinstance(resource.get("resourceType"), str) else None
+        )
+        resource_id = resource.get("id") if isinstance(resource.get("id"), str) else None
+        issues = [
+            replace(
+                issue,
+                resource_type=issue.resource_type or resource_type,
+                resource_id=issue.resource_id or resource_id,
+            )
+            for issue in _map_operation_outcome(outcome)
+        ]
         report = cast(ValidationReport, validator._report(issues, [resource], input_source, [resource], {}))
         report.backend = {
             "name": "hl7",
@@ -263,8 +274,16 @@ def _java_version(java_path: str) -> str | None:
         result = subprocess.run([str(executable), "-version"], capture_output=True, check=False, timeout=10)
     except (OSError, subprocess.TimeoutExpired):
         return None
-    output = (result.stderr or result.stdout).decode("utf-8", errors="replace").splitlines()
-    return output[0].strip() if result.returncode == 0 and output else None
+    output = b"\n".join(part for part in (result.stderr, result.stdout) if part).decode(
+        "utf-8", errors="replace"
+    ).splitlines()
+    if result.returncode != 0:
+        return None
+    version_line = next(
+        (line.strip() for line in output if re.search(r"(?:openjdk|java)\s+version\s+[\"']", line, re.IGNORECASE)),
+        None,
+    )
+    return version_line
 
 
 def _java_major(version_output: str) -> int:

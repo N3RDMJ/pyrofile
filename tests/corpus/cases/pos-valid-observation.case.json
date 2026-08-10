@@ -9,13 +9,7 @@
     "id": "obs-1",
     "status": "final",
     "code": {
-      "coding": [
-        {
-          "system": "http://loinc.org",
-          "code": "26464-8",
-          "display": "Leukocytes [#/volume] in Blood"
-        }
-      ]
+      "text": "Leukocyte count"
     }
   },
   "structureDefinitions": [],

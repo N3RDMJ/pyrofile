@@ -1,0 +1,39 @@
+name: Validation bug
+description: Report an incorrect PASS, FAIL, WARN, or INCOMPLETE result using synthetic data.
+title: "[bug] "
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: Do not include PHI, credentials, tokens, or private endpoint details.
+  - type: input
+    id: version
+    attributes:
+      label: Pyrofile version
+      placeholder: 0.3.0
+    validations:
+      required: true
+  - type: dropdown
+    id: backend
+    attributes:
+      label: Backend
+      options: [native, hl7]
+    validations:
+      required: true
+  - type: textarea
+    id: resource
+    attributes:
+      label: Minimal synthetic resource and config
+      render: json
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: Actual and expected result
+    validations:
+      required: true
+  - type: textarea
+    id: provenance
+    attributes:
+      label: Package, profile, terminology, and platform details

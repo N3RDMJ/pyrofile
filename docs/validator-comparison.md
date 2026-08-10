@@ -33,12 +33,12 @@ The current implementation provides:
 - A synchronous server scan which reads `/metadata`, performs sequential searches, follows same-origin pagination, retries selected transient failures, supports supplied headers/an auth callback, and records whether limits or failures made the scan incomplete ([API implementation](../src/pyrofile_validator/api.py)).
 - JSON report, OperationOutcome-compatible output, CI summary, issue fingerprints, evidence manifests, and cross-run drift comparison ([README](../README.md#output)). These are genuinely competitive workflow features.
 
-There are two important limits on the current **92.1% (152/165)** selected-case agreement result:
+There are two important limits on the current **75.0% (117/156)** selected-case agreement result:
 
 - The headline compares final pass/fail status. The matrix separately records normalized severity, category, and location, but does not claim diagnostic-text identity.
 - The harness skips whole HL7 test modules including terminology, advanced terminology, Questionnaire, XHTML, signatures, security, API, versions, logical models, StructureDefinition, format, package-versioning, and measures; it then selects only R4 JSON cases with a Java outcome ([parity runner](../src/pyrofile_validator/parity/hl7_runner.py)).
 
-It is a useful regression indicator, but it is not evidence of 92.1% feature coverage of the HL7 validator. The evaluated profile-module subset currently matches 61/61.
+It is a useful regression indicator, but it is not evidence of 75.0% feature coverage of the HL7 validator. Thirty native `INCOMPLETE` outcomes are counted as non-matches; the evaluated profile-module subset currently matches 40/57, with 17 incomplete outcomes.
 
 ## Capability comparison
 
@@ -144,6 +144,6 @@ Inferno is heavier (Ruby plus services/Docker in its default deployment) and req
 
 The credible near-term position is:
 
-> **A Python-native FHIR validation workflow with deterministic evidence and API test orchestration, offering a fast native R4 engine and an optional HL7-reference compatibility backend.**
+> **A Python-native FHIR validation workflow with deterministic evidence and API test orchestration, offering a native R4 engine and an optional HL7-reference compatibility backend.**
 
 That is more defensible and more useful than claiming to replace HAPI or the HL7 validator today. It also gives Python users something the established validators do not provide in one package: idiomatic Python orchestration, bounded scanning, reproducible evidence, and drift—without sacrificing correctness when the reference backend is selected.

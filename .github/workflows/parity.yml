@@ -1,44 +1,79 @@
 name: HL7 parity matrix
 
 on:
+  schedule:
+    - cron: "17 4 * * 1"
   workflow_dispatch:
     inputs:
       fhir_test_cases_ref:
-        description: FHIR/fhir-test-cases ref
+        description: Immutable FHIR/fhir-test-cases commit
         required: true
-        default: master
+        default: 02f09d0d5907f0e91406337117546a866f61388d
+
+permissions:
+  contents: read
+
+concurrency:
+  group: hl7-parity
+  cancel-in-progress: false
 
 jobs:
   matrix:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
 
-      - name: Checkout official test cases
+      - name: Checkout pinned official test cases
         uses: actions/checkout@v4
         with:
           repository: FHIR/fhir-test-cases
-          ref: ${{ inputs.fhir_test_cases_ref }}
+          ref: ${{ inputs.fhir_test_cases_ref || '02f09d0d5907f0e91406337117546a866f61388d' }}
           path: .parity/fhir-test-cases
 
       - uses: astral-sh/setup-uv@v5
         with:
           enable-cache: true
+          python-version: "3.12"
 
       - run: uv sync --frozen
 
-      - name: Generate full evaluated/skipped coverage matrix
+      - name: Provision checksum-verified R4 core package
+        run: |
+          mkdir -p .parity/packages
+          curl --fail --location --silent --show-error \
+            https://packages.fhir.org/hl7.fhir.r4.core/4.0.1 \
+            --output .parity/packages/hl7.fhir.r4.core-4.0.1.tgz
+          echo "ebd7731df7d36b5b7d39d5fb6c9d77b44bb7fe5742f1a2e87f164738c3289d44  .parity/packages/hl7.fhir.r4.core-4.0.1.tgz" \
+            | sha256sum --check
+
+      - name: Generate and gate full evaluated/skipped coverage matrix
         run: >-
           uv run pyrofile parity-matrix .parity/fhir-test-cases
+          --package-cache .parity/packages
+          --baseline docs/parity-baseline.json
+          --minimum-agreement 75
           --report-output parity-report.json
           --json-output parity-matrix.json
           --markdown-output parity-matrix.md
 
+      - name: Record immutable inputs
+        if: always()
+        run: |
+          echo "pyrofile-commit:${GITHUB_SHA}" > parity-inputs.txt
+          git -C .parity/fhir-test-cases rev-parse HEAD >> parity-inputs.txt
+          echo "hl7.fhir.r4.core#4.0.1 sha256:ebd7731df7d36b5b7d39d5fb6c9d77b44bb7fe5742f1a2e87f164738c3289d44" >> parity-inputs.txt
+          echo "python:$(uv run python --version 2>&1)" >> parity-inputs.txt
+          sha256sum uv.lock >> parity-inputs.txt
+
       - name: Upload parity evidence
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: hl7-parity-matrix
+          retention-days: 90
           path: |
             parity-report.json
             parity-matrix.json
             parity-matrix.md
+            parity-inputs.txt

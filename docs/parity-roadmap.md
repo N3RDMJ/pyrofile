@@ -40,18 +40,18 @@ pyrofile does not yet have HAPI FHIR Validator parity. This roadmap defines the 
 
 ## Current Status
 
-The current matrix records all 972 manifest cases, evaluates 165 supported R4 JSON cases, and reports **92.1% selected-case pass/fail agreement** (152/165 matches). The profile module is **61/61** for evaluated supported cases.
+The pinned matrix records all 972 manifest cases, evaluates 156 supported R4 JSON cases, and reports **75.0% selected-case pass/fail agreement** (117/156 matches). Thirty native `INCOMPLETE` outcomes count as non-matches rather than passes. The profile module is **40/57**, with 17 incomplete outcomes.
 
 | Gate | Status |
 |------|--------|
-| Official package coverage | Partial — `.tgz` loading, version-aware canonicals, lazy definitions, content references, and differential inheritance are implemented; edge cases remain matrix-gated |
-| Profile and IG support | Complete for the 61 evaluated R4 JSON profile-module cases; broader IG and cross-version coverage remains matrix-gated |
+| Official package coverage | Partial — exact bundled R4 core definitions, `.tgz` loading, actual manifest versions/checksums, version-aware canonicals, content references, and differential inheritance are implemented; edge cases remain matrix-gated |
+| Profile and IG support | Partial — 40 of 57 evaluated profile-module cases match; 17 are incomplete pending terminology resolution |
 | FHIRPath parity | Partial — `fhirpathpy` backend with LRU caching, root-resource variables, contained-reference resolution, and explicit evaluators for unsupported standard expressions |
 | Terminology parity | Partial — local-first package resolution and explicit remote FHIR operations are implemented; exhaustive terminology semantics are not claimed |
 | Reference and Bundle parity | Partial — local references and an injectable same-origin bounded external resolver are implemented; all edge cases remain matrix-gated |
-| HL7 conformance suite | Partial — every manifest case is recorded as evaluated or skipped, with JSON/Markdown matrices and regression detection |
-| Evidence and drift | Partial — resource, scan, backend, terminology, and API-scenario evidence is recorded; matrix expansion continues |
+| HL7 conformance suite | Partial — every manifest case is recorded as evaluated or skipped, immutable inputs and a per-case baseline are committed, and execution errors fail the workflow |
+| Evidence and drift | Partial — resource, scan, backend, terminology, definition/package identity, and API-scenario evidence is recorded; matrix expansion continues |
 
 ### Remaining gaps
 
-Thirteen evaluated cases outside the profile module still have pass/fail mismatches. Cross-version resources, XML input, and unsupported modules remain explicitly skipped. The generated JSON and Markdown coverage matrices are the authoritative case-level record; this roadmap does not relabel those gaps as complete.
+Thirty evaluated cases are native `INCOMPLETE` because required terminology could not be resolved; nine more have direct native/reference outcome disagreements. Cross-version resources, XML input, unavailable required packages, and unsupported modules remain explicitly skipped. The committed baseline and generated JSON/Markdown matrices are the authoritative case-level record; this roadmap does not relabel those gaps as complete.

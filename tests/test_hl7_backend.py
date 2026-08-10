@@ -9,7 +9,7 @@ import pytest
 
 from pyrofile_validator import BackendError, Validator
 from pyrofile_validator.config import ValidatorConfig
-from pyrofile_validator.hl7_backend import HL7_VALIDATOR_SHA256, Hl7BackendManager
+from pyrofile_validator.hl7_backend import HL7_VALIDATOR_SHA256, Hl7BackendManager, _java_version
 
 
 def test_hl7_backend_does_not_download_or_fallback_when_missing(tmp_path: Path) -> None:
@@ -74,3 +74,20 @@ def test_manager_reports_checksum_failure(tmp_path: Path) -> None:
     assert status["installed"] is True
     assert status["jarChecksum"] == hashlib.sha256(b"wrong").hexdigest()
     assert status["checksumValid"] is False
+
+
+def test_java_version_ignores_java_tool_options_banner(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("pyrofile_validator.hl7_backend.shutil.which", lambda java: java)
+    monkeypatch.setattr(
+        "pyrofile_validator.hl7_backend.subprocess.run",
+        lambda *args, **kwargs: SimpleNamespace(
+            returncode=0,
+            stdout=b"",
+            stderr=(
+                b"Picked up JAVA_TOOL_OPTIONS: -Dfile.encoding=UTF-8\n"
+                b'openjdk version "21.0.7" 2025-04-15 LTS\n'
+            ),
+        ),
+    )
+
+    assert _java_version("java") == 'openjdk version "21.0.7" 2025-04-15 LTS'

@@ -9,7 +9,7 @@ from typing import Any
 
 from pyrofile_validator.config import ValidatorConfig
 from pyrofile_validator.core.engine import Validator
-from pyrofile_validator.models import Severity
+from pyrofile_validator.models import Status
 from pyrofile_validator.parity.rules import RULE_CLASSES, SupportLevel
 
 
@@ -99,7 +99,13 @@ def _run_pyrofile(case: CorpusCase) -> tuple[str, list[dict[str, Any]]]:
     with tempfile.TemporaryDirectory() as tmp_dir:
         validator = _build_validator(case, Path(tmp_dir))
         report = validator.validate_resource(case.resource)
-        status = "FAIL" if any(i.severity is Severity.ERROR for i in report.issues) else "PASS"
+        status = (
+            "FAIL"
+            if report.status is Status.FAIL
+            else "INCOMPLETE"
+            if report.status is Status.INCOMPLETE
+            else "PASS"
+        )
         issues = [i.to_dict() for i in report.issues]
     return status, issues
 

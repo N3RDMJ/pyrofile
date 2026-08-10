@@ -19,7 +19,7 @@ from pyrofile_validator.config import ValidatorConfig
 from pyrofile_validator.core.engine import Validator
 from pyrofile_validator.core.fhirpath import evaluate, select
 from pyrofile_validator.exceptions import ConfigError
-from pyrofile_validator.models import ValidationReport
+from pyrofile_validator.models import Status, ValidationReport
 
 
 HeaderProvider: TypeAlias = Callable[[], Mapping[str, str]]
@@ -499,7 +499,11 @@ def run_api_tests(
         assertion_results = tuple(_assert(assertion, response) for assertion in assertions)
         nested_report = _validate_response(validator, response, scenario) if scenario.validate_response else None
         if nested_report is not None:
-            nested_status = ApiTestStatus.FAIL if nested_report.errors else ApiTestStatus.PASS
+            nested_status = (
+                ApiTestStatus.PASS
+                if nested_report.status in {Status.PASS, Status.WARN}
+                else ApiTestStatus.FAIL
+            )
             assertion_results += (
                 ApiAssertionResult(
                     "resource-validation",

@@ -29,6 +29,14 @@ def main(argv: list[str] | None = None) -> int:
     if args.command is None:
         parser.print_help()
         return 2
+    if getattr(args, "no_evidence", False) and any(
+        getattr(args, name, None)
+        for name in ("json_output", "operation_outcome_output", "ci_summary_output")
+    ):
+        print(
+            "Validator error: --no-evidence cannot be combined with persistent output flags"
+        )
+        return 2
     set_correlation_id()
     bind_context(command=args.command)
     try:
@@ -53,6 +61,9 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps(result, indent=2, sort_keys=True))
             return 0 if args.backend_command != "doctor" or result["healthy"] else 2
         if args.command == "parity-matrix":
+            if not 0 <= args.minimum_agreement <= 100:
+                print("Validator error: --minimum-agreement must be between 0 and 100")
+                return 2
             result = run_hl7_test_cases(Path(args.path), Path(args.package_cache) if args.package_cache else None)
             Path(args.report_output).write_text(json.dumps(result, indent=2, sort_keys=True) + "\n", encoding="utf-8")
             write_coverage_matrix(result, args.json_output, args.markdown_output)
@@ -60,8 +71,10 @@ def main(argv: list[str] | None = None) -> int:
             if args.baseline:
                 baseline = json.loads(Path(args.baseline).read_text(encoding="utf-8"))
                 regressions = previously_passing_regressions(baseline, result)
-            print(json.dumps({"report": args.report_output, "jsonMatrix": args.json_output, "markdownMatrix": args.markdown_output, "regressions": regressions}, indent=2, sort_keys=True))
-            return 1 if regressions else 0
+            agreement = float(result.get("selectedCaseAgreementPct", 0.0))
+            below_minimum = agreement < args.minimum_agreement
+            print(json.dumps({"report": args.report_output, "jsonMatrix": args.json_output, "markdownMatrix": args.markdown_output, "agreementPct": agreement, "minimumAgreementPct": args.minimum_agreement, "belowMinimum": below_minimum, "regressions": regressions, "errors": result.get("errors", 0)}, indent=2, sort_keys=True))
+            return 1 if regressions or result.get("errors", 0) or below_minimum else 0
         if args.command == "rules":
             print(json.dumps(rule_catalog(), indent=2, sort_keys=True))
             return 0
@@ -88,7 +101,9 @@ def main(argv: list[str] | None = None) -> int:
                     print(error)
                 return 2
             with log_operation("package_fetch", package_count=len(config.packages)):
-                resolved = PackageResolver(config.package_cache_dir).resolve_all(config.packages)
+                resolved = PackageResolver(config.package_cache_dir).resolve_with_dependencies(
+                    config.packages
+                )
             print(json.dumps([package.to_dict() for package in resolved], indent=2, sort_keys=True))
             return 0
         if args.command == "conformance":
@@ -130,14 +145,19 @@ def main(argv: list[str] | None = None) -> int:
             },
         )
         report.replay["validatorCommand"] = _replay_command(args)
-        evidence_path = EvidenceStore(config.evidence_output_dir).write(report, argv=_replay_command(args))
+        evidence_path = None
+        if not getattr(args, "no_evidence", False):
+            evidence_path = EvidenceStore(config.evidence_output_dir).write(
+                report, argv=_replay_command(args)
+            )
         _write_requested_outputs(args, report)
         max_issues = 1 if getattr(args, "fail_fast", False) else getattr(args, "max_issues", None)
         if getattr(args, "agent_output", False):
             print(agent_report(report, str(evidence_path), max_issues=max_issues))
         else:
             print(console_summary(report, max_issues=max_issues))
-            print(f"Evidence: {evidence_path}")
+            if evidence_path is not None:
+                print(f"Evidence: {evidence_path}")
         return _exit_for(report, config)
     except PyrofileError as exc:
         logger.error(
@@ -176,6 +196,12 @@ def _parser() -> argparse.ArgumentParser:
     parity.add_argument("path", help="checkout of FHIR/fhir-test-cases")
     parity.add_argument("--package-cache")
     parity.add_argument("--baseline", help="previous full parity report used as a regression baseline")
+    parity.add_argument(
+        "--minimum-agreement",
+        type=float,
+        default=0.0,
+        help="fail when selected-case pass/fail agreement is below this percentage",
+    )
     parity.add_argument("--report-output", default="parity-report.json")
     parity.add_argument("--json-output", default="parity-matrix.json")
     parity.add_argument("--markdown-output", default="parity-matrix.md")
@@ -215,6 +241,11 @@ def _common(cmd: argparse.ArgumentParser) -> None:
     cmd.add_argument("--max-issues", type=int, help="limit issues shown in console or agent output")
     cmd.add_argument("--fail-fast", action="store_true", help="show only the first issue in loop-oriented output")
     cmd.add_argument("--changed-from", help="validate only JSON files changed since a previous evidence run")
+    cmd.add_argument(
+        "--no-evidence",
+        action="store_true",
+        help="do not persist validation inputs or reports (useful for PHI-sensitive runs)",
+    )
 
 
 def _write_requested_outputs(args: argparse.Namespace, report: ValidationReport) -> None:
@@ -229,6 +260,8 @@ def _write_requested_outputs(args: argparse.Namespace, report: ValidationReport)
 def _exit_for(report: ValidationReport, config: ValidatorConfig) -> int:
     if report.status is Status.FAIL:
         return 1
+    if report.status is Status.INCOMPLETE:
+        return 2
     if config.ci_failure_threshold == "warning" and report.status is Status.WARN:
         return 1
     return 0

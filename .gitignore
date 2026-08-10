@@ -14,5 +14,6 @@ tmp-oo.json
 tmp-ci.txt
 plan.md
 .pyrofile/
+.parity/
 .claude/projects/
 .claude/settings*

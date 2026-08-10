@@ -2,12 +2,14 @@
 
 [![Python 3.11+](https://img.shields.io/badge/python-3.11+-blue.svg)](https://www.python.org/downloads/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![PyPI](https://img.shields.io/pypi/v/pyrofile-validator.svg)](https://pypi.org/project/pyrofile-validator/)
+[![CI](https://github.com/N3RDMJ/pyrofile/actions/workflows/ci.yml/badge.svg)](https://github.com/N3RDMJ/pyrofile/actions/workflows/ci.yml)
 
 **FHIR validation built for Python pipelines.**
 
-Validate FHIR R4 JSON resources, Bundles, folders, or live server search results. Pyrofile goes beyond JSON schema checks: it enforces structure, profiles, terminology, references, Bundle rules, and FHIRPath invariants, then writes reproducible evidence you can compare across runs.
+Validate FHIR R4 JSON resources, Bundles, folders, or live server search results. Pyrofile uses a bundled snapshot generated from the checksum-verified official `hl7.fhir.r4.core#4.0.1` package, then layers configured profiles and terminology over those exact R4 definitions.
 
-The current official [HL7 fhir-test-cases](https://github.com/FHIR/fhir-test-cases) matrix run evaluates 165 supported R4 JSON cases: 152 have the same pass/fail result as the reference validator (92.1%), including **61/61 profile-module cases**. These are selected-case agreement metrics, not a claim of complete validator parity. Validation evidence output inspired by [MedVertical Records](https://github.com/medvertical).
+The pinned [HL7 fhir-test-cases](https://github.com/FHIR/fhir-test-cases) matrix evaluates 156 supported R4 JSON cases: 117 have the same pass/fail result as the reference validator (75.0%), including **40/57 profile-module cases**. Thirty cases are explicitly native `INCOMPLETE` outcomes and count as non-matches, never passes. These are selected-case agreement metrics, not a claim of complete validator parity. The immutable inputs and per-case baseline are committed in [docs/parity-baseline.json](docs/parity-baseline.json). Validation evidence output inspired by [MedVertical Records](https://github.com/medvertical).
 
 ## Why Pyrofile
 
@@ -62,13 +64,13 @@ The current official [HL7 fhir-test-cases](https://github.com/FHIR/fhir-test-cas
 
 **Requirements:** Python 3.11+
 
-After the first release under the new name, install Pyrofile from PyPI:
+Install the published distribution from PyPI:
 
 ```bash
 pip install pyrofile-validator
 ```
 
-Until that release is published, install the current version directly from GitHub:
+To test the current `main` branch instead:
 
 ```bash
 pip install "pyrofile-validator @ git+https://github.com/N3RDMJ/pyrofile.git"
@@ -131,7 +133,9 @@ pyrofile folder path/to/resources -c pyrofile.json \
 |------|---------|
 | `0` | Validation passed, or warnings below `ciFailureThreshold` |
 | `1` | Validation failed (errors, or warnings when threshold is `warning`) |
-| `2` | Config, evidence, package, or runtime error |
+| `2` | Validation is incomplete, or a config/package/runtime error prevented a result |
+
+`INCOMPLETE` is distinct from `WARN`: Pyrofile checked the available material but could not resolve something required to prove conformance, most commonly a CodeSystem or ValueSet. Configure the missing terminology/package, choose strict terminology behavior, or explicitly ignore an intentionally out-of-scope canonical before treating the resource as valid.
 
 ## CLI reference
 
@@ -161,6 +165,7 @@ pyrofile folder path/to/resources -c pyrofile.json \
 --max-issues N                     Limit issues in console/agent output
 --fail-fast                        Show only the first issue
 --changed-from RUN                 Validate only files changed since a prior evidence run
+--no-evidence                     Do not persist validation evidence (cannot be combined with file-output flags)
 --log-level LEVEL                  Structured logs to stderr (DEBUG|INFO|WARNING|ERROR)
 --backend native|hl7              Explicit validation backend (no fallback)
 ```
@@ -240,7 +245,7 @@ patient = {
 }
 
 report: ValidationReport = validator.validate_resource(patient)
-print(report.status.value)          # PASS | WARN | FAIL
+print(report.status.value)          # PASS | WARN | INCOMPLETE | FAIL
 print(len(report.errors))           # error count
 print(report.to_dict()["runId"])    # correlation / evidence id
 ```
@@ -276,7 +281,7 @@ config = ValidatorConfig.load_dict({"fhirVersion": "4.0.1", "terminology": {"mod
 
 ## Evidence and drift
 
-Every validation run writes a directory under `evidence/<run-id>/`:
+By default, every CLI validation run writes a directory under `evidence/<run-id>/`:
 
 ```
 evidence/<run-id>/
@@ -295,6 +300,10 @@ pyrofile compare evidence/run-a evidence/run-b --fail-on-new-errors
 ```
 
 The diff reports new errors, resolved issues, severity changes, and config/profile/terminology drift.
+
+Evidence reports can contain resource identifiers, validation messages, paths, server URLs, and configuration data. Treat the evidence directory as potentially containing PHI: apply the same access controls, retention policy, encryption, and disposal process as the source data. Use `--no-evidence` when persistence is not appropriate; Pyrofile rejects combinations of that option with `--json-output`, `--operation-outcome-output`, or `--ci-summary-output`. The Python API does not write evidence unless `EvidenceStore` is called explicitly.
+
+The deterministic hash includes input content, config, the bundled R4 core checksum, resolved package versions and checksums, additional StructureDefinition content, terminology definitions, backend identity, Python, and behavior-affecting dependency versions. Resolved package reports distinguish the requested version (including `latest`) from the actual manifest version.
 
 ## CI integration
 
@@ -371,7 +380,7 @@ uv run mypy src/pyrofile_validator/
 uv run python -m build
 ```
 
-GitHub Actions CI runs lint, type check, tests, and build on every push and PR. See [`.github/workflows/ci.yml`](.github/workflows/ci.yml).
+GitHub Actions CI tests Python 3.11-3.13 on Linux plus Python 3.12 on Windows and macOS; the quality job also runs lint, type checking, and package builds. See [`.github/workflows/ci.yml`](.github/workflows/ci.yml).
 
 To publish a release, configure PyPI trusted publishing for the `pypi` GitHub environment, update `pyrofile_validator.__version__`, and publish a GitHub release tagged with either the version (for example `0.3.0`) or a `v` prefix (`v0.3.0`). The [publish workflow](.github/workflows/publish.yml) verifies the tag, runs the test suite, builds the distributions, and publishes them without a long-lived API token.
 
@@ -382,12 +391,12 @@ pyrofile is tested against the official [HL7 fhir-test-cases](https://github.com
 | Metric | Value |
 |--------|-------|
 | Manifest cases recorded | 972 |
-| Supported R4 JSON cases evaluated | 165 |
-| Matches (same pass/fail as the reference validator) | 152 |
-| Mismatches | 13 |
-| Explicitly skipped with a reason | 807 |
-| Profile-module matches | **61/61** |
-| Selected-case pass/fail agreement | **92.1%** |
+| Supported R4 JSON cases evaluated | 156 |
+| Matches (same pass/fail as the reference validator) | 117 |
+| Non-matches (including 30 native `INCOMPLETE`) | 39 |
+| Explicitly skipped with a reason | 816 |
+| Profile-module matches | **40/57** |
+| Selected-case pass/fail agreement | **75.0%** |
 
 Run the parity suite yourself:
 
@@ -421,6 +430,10 @@ Validation never downloads the JAR and never falls back between backends.
 ## Roadmap
 
 See [docs/parity-roadmap.md](docs/parity-roadmap.md) for parity gates and current status against HAPI / HL7 validator behavior.
+
+## Community and governance
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for development and conformance expectations, [GOVERNANCE.md](GOVERNANCE.md) for decisions and maintainer roles, [SECURITY.md](SECURITY.md) for private vulnerability reporting, and [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) for participation standards. Releases are recorded in [CHANGELOG.md](CHANGELOG.md), and citation metadata is available in [CITATION.cff](CITATION.cff).
 
 ## Trademark
 

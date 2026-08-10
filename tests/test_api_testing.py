@@ -48,6 +48,23 @@ def local_api_server() -> Iterator[tuple[str, list[dict[str, Any]]]]:
                     {"resourceType": "Patient", "id": "p1", "gender": "female"},
                     {"ETag": 'W/"1"'},
                 )
+            elif self.path == "/Observation/o1":
+                self._send(
+                    200,
+                    {
+                        "resourceType": "Observation",
+                        "id": "o1",
+                        "status": "final",
+                        "code": {
+                            "coding": [
+                                {
+                                    "system": "https://terminology.example.test/codes",
+                                    "code": "unknown",
+                                }
+                            ]
+                        },
+                    },
+                )
             elif self.path.startswith("/Patient?identifier="):
                 self._send(
                     200,
@@ -137,6 +154,26 @@ def test_missing_test_data_skips_and_never_passes() -> None:
     assert "patient_id" in str(report.scenarios[0].skip_reason)
     assert report.passed == 0
     assert requests == []
+
+
+def test_incomplete_response_validation_fails_api_scenario() -> None:
+    plan = ApiTestPlan(
+        name="incomplete-response",
+        scenarios=(
+            ApiScenario(
+                id="read-observation",
+                request=ApiRequest(path="/Observation/o1"),
+                validate_response=True,
+            ),
+        ),
+    )
+
+    with local_api_server() as (base_url, _requests):
+        report = run_api_tests(base_url, plan)
+
+    assert report.status is ApiTestStatus.FAIL
+    assert report.scenarios[0].validation_report is not None
+    assert report.scenarios[0].validation_report.validation_complete is False
 
 
 def test_mutation_needs_plan_marking_and_runtime_opt_in() -> None:

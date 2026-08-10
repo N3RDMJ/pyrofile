@@ -26,7 +26,9 @@ classifiers = [
     "Topic :: Software Development :: Quality Assurance",
     "Typing :: Typed",
 ]
-dependencies = ["fhirpathpy>=2.2.0", "fhir.resources>=7.1.0"]
+dependencies = [
+    "fhirpathpy>=2.2.0",
+]
 
 [project.optional-dependencies]
 dev = ["build>=1.2", "mypy>=1.8", "pytest>=8", "ruff>=0.12"]
@@ -41,6 +43,8 @@ default-groups = ["dev"]
 Homepage = "https://github.com/N3RDMJ/pyrofile"
 Repository = "https://github.com/N3RDMJ/pyrofile"
 Issues = "https://github.com/N3RDMJ/pyrofile/issues"
+Changelog = "https://github.com/N3RDMJ/pyrofile/blob/main/CHANGELOG.md"
+Documentation = "https://github.com/N3RDMJ/pyrofile#readme"
 
 [project.scripts]
 pyrofile = "pyrofile_validator.cli:main"

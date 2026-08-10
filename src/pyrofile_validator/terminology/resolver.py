@@ -5,6 +5,7 @@ from typing import Any
 
 from pyrofile_validator.config import TerminologyConfig
 from pyrofile_validator.core.definitions import VALUE_SETS
+from pyrofile_validator.core.util import stable_hash
 from pyrofile_validator.profiles.package import iter_package_resources
 from pyrofile_validator.terminology.service import TerminologyResult, TerminologyService
 
@@ -45,11 +46,21 @@ class TerminologyResolver:
         self.remote_service = remote_service
         self.package_code_systems: dict[str, dict[str, Concept]] = {}
         self.package_value_set_definitions: dict[str, dict[str, Any]] = {}
+        self._value_set_identities: dict[str, str] = {}
         self._value_set_cache: dict[str, set[str] | None] = {}
         self.loaded_code_systems = 0
         self.loaded_value_sets = 0
         self.unresolved: set[str] = set()
+        self._resource_hashes: list[str] = []
+        self._used_value_sets: set[str] = set()
         self._load_packages(package_paths or [], remote_sources or [])
+
+    def start_run(self) -> None:
+        self.unresolved.clear()
+        self._used_value_sets.clear()
+        remote_start_run = getattr(self.remote_service, "start_run", None)
+        if callable(remote_start_run):
+            remote_start_run()
 
     def validate_coding(self, system: str, code: str) -> bool | None:
         if self.config.mode == "off":
@@ -95,9 +106,9 @@ class TerminologyResolver:
         if configured is not None:
             return code in set(configured)
         vs_key = canonical.rsplit("/", 1)[-1]
-        builtin = VALUE_SETS.get(value_set) or VALUE_SETS.get(canonical) or VALUE_SETS.get(vs_key)
-        if builtin:
-            return code in builtin
+        for key in (value_set, canonical, vs_key):
+            if key in VALUE_SETS:
+                return code in VALUE_SETS[key]
         expanded = self._expanded_value_set(value_set)
         if expanded is None:
             expanded = self._expanded_value_set(canonical)
@@ -161,12 +172,32 @@ class TerminologyResolver:
             **self.config.to_dict(),
             "loadedCodeSystems": self.loaded_code_systems,
             "loadedValueSets": self.loaded_value_sets,
-            "expandedPackageValueSets": len(self._value_set_cache),
+            "expandedPackageValueSets": len(self._used_value_sets),
             "unresolved": sorted(self.unresolved),
+            "definitionHash": stable_hash(sorted(self._resource_hashes)),
         }
         if self.remote_service:
             evidence["remote"] = self.remote_service.evidence()
         return evidence
+
+    def identity(self) -> dict[str, Any]:
+        identity: dict[str, Any] = {
+            **self.config.to_dict(),
+            "loadedCodeSystems": self.loaded_code_systems,
+            "loadedValueSets": self.loaded_value_sets,
+            "definitionHash": stable_hash(sorted(self._resource_hashes)),
+        }
+        if self.remote_service:
+            remote_evidence = self.remote_service.evidence()
+            identity["remoteService"] = (
+                f"{type(self.remote_service).__module__}.{type(self.remote_service).__qualname__}"
+            )
+            identity["remote"] = {
+                key: remote_evidence[key]
+                for key in ("endpoint", "fhirVersion")
+                if key in remote_evidence
+            }
+        return identity
 
     def _remote_validate(
         self,
@@ -197,6 +228,7 @@ class TerminologyResolver:
 
     def _load_packages(self, paths: list[str], remote_sources: list[str]) -> None:
         for resource in iter_package_resources(paths, remote_sources, {"CodeSystem", "ValueSet"}):
+            self._resource_hashes.append(stable_hash(resource))
             resource_type = resource.get("resourceType")
             if resource_type == "CodeSystem":
                 self._load_code_system(resource)
@@ -210,17 +242,29 @@ class TerminologyResolver:
         self.loaded_code_systems += 1
 
     def _load_value_set(self, resource: dict) -> None:
-        for key in _resource_keys(resource):
+        keys = _resource_keys(resource)
+        identity = next(
+            (
+                value
+                for value in (resource.get("url"), resource.get("id"), resource.get("name"))
+                if isinstance(value, str)
+            ),
+            stable_hash(resource),
+        )
+        for key in keys:
             self.package_value_set_definitions[key] = resource
+            self._value_set_identities[key] = identity
         self.loaded_value_sets += 1
 
     def _expanded_value_set(self, key: str) -> set[str] | None:
         if key in self._value_set_cache:
+            self._used_value_sets.add(self._value_set_identities.get(key, key))
             cached = self._value_set_cache[key]
             return cached if cached is not None else None
         resource = self.package_value_set_definitions.get(key)
         if resource is None:
             return None
+        self._used_value_sets.add(self._value_set_identities.get(key, key))
         codes: set[str] = set()
         has_unresolved_system = False
         compose = resource.get("compose", {})
@@ -292,20 +336,29 @@ def _canonical_parts(canonical: str) -> tuple[str, str | None]:
     return url, version if separator and version else None
 
 
-def _concepts(concepts: list) -> dict[str, Concept]:
+def _concepts(concepts: list, ancestors: tuple[str, ...] = ()) -> dict[str, Concept]:
     loaded: dict[str, Concept] = {}
-    for concept in concepts:
-        if not isinstance(concept, dict):
+    for raw_concept in concepts:
+        if not isinstance(raw_concept, dict):
             continue
-        code = concept.get("code")
+        code = raw_concept.get("code")
         if isinstance(code, str):
-            loaded[code] = Concept(
+            concept = Concept(
                 code=code,
-                display=concept.get("display") if isinstance(concept.get("display"), str) else None,
-                properties=_properties(concept.get("property", [])),
-                designations=_designations(concept.get("designation", [])),
+                display=(
+                    raw_concept.get("display")
+                    if isinstance(raw_concept.get("display"), str)
+                    else None
+                ),
+                properties=_properties(raw_concept.get("property", [])),
+                designations=_designations(raw_concept.get("designation", [])),
             )
-        loaded.update(_concepts(concept.get("concept", [])))
+            if ancestors:
+                concept.properties.setdefault("concept", set()).update(ancestors)
+            loaded[code] = concept
+            loaded.update(_concepts(raw_concept.get("concept", []), (*ancestors, code)))
+        else:
+            loaded.update(_concepts(raw_concept.get("concept", []), ancestors))
     return loaded
 
 
